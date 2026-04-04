@@ -2,22 +2,41 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 
 const nodes = ref([
-  { id: 1, name: 'Web Server', x: 200, y: 150, type: 'primary' },
-  { id: 2, name: 'Database', x: 500, y: 100, type: 'secondary' },
-  { id: 3, name: 'Test Runner', x: 500, y: 250, type: 'accent' }
+  { id: 1, name: 'Test Runner', x: 200, y: 150, type: 'primary' },
+  { id: 2, name: 'Testee', x: 500, y: 100, type: 'secondary' },
+  { id: 3, name: 'Stub', x: 500, y: 250, type: 'accent' }
+])
+
+const connections = ref<{from: number, to: number}[]>([
+  { from: 1, to: 2 },
+  { from: 2, to: 3 }
 ])
 
 const draggingNode = ref<number | null>(null)
 const mouseOffset = ref({ x: 0, y: 0 })
 
-const contextMenu = ref({ visible: false, x: 0, y: 0, nodeId: null as number | null })
+const connectingFrom = ref<number | null>(null)
+const mousePos = ref({ x: 0, y: 0 })
 
-const openContextMenu = (id: number, event: MouseEvent) => {
+const contextMenu = ref({ visible: false, x: 0, y: 0, targetId: null as number | null, type: 'node' as 'node'|'connection' })
+
+const openNodeContextMenu = (id: number, event: MouseEvent) => {
   contextMenu.value = {
     visible: true,
     x: event.clientX,
     y: event.clientY,
-    nodeId: id
+    targetId: id,
+    type: 'node'
+  }
+}
+
+const openConnectionContextMenu = (idx: number, event: MouseEvent) => {
+  contextMenu.value = {
+    visible: true,
+    x: event.clientX,
+    y: event.clientY,
+    targetId: idx,
+    type: 'connection'
   }
 }
 
@@ -26,18 +45,39 @@ const hideContextMenu = () => {
 }
 
 const handleMenuAction = (action: string) => {
-  if (action === 'delete' && contextMenu.value.nodeId) {
-    nodes.value = nodes.value.filter(n => n.id !== contextMenu.value.nodeId)
+  if (action === 'delete') {
+    if (contextMenu.value.type === 'node' && contextMenu.value.targetId !== null) {
+      const id = contextMenu.value.targetId
+      nodes.value = nodes.value.filter(n => n.id !== id)
+      connections.value = connections.value.filter(c => c.from !== id && c.to !== id)
+    } else if (contextMenu.value.type === 'connection' && contextMenu.value.targetId !== null) {
+      connections.value.splice(contextMenu.value.targetId, 1)
+    }
+  } else if (action === 'connect' && contextMenu.value.type === 'node') {
+    connectingFrom.value = contextMenu.value.targetId
   }
   hideContextMenu()
 }
 
+const addNode = () => {
+  const newId = Date.now()
+  const types = ['primary', 'secondary', 'accent']
+  const randomType = types[Math.floor(Math.random() * types.length)]
+  
+  nodes.value.push({
+    id: newId,
+    name: 'New Node',
+    x: 100 + Math.random() * 200,
+    y: 100 + Math.random() * 200,
+    type: randomType
+  })
+}
+
 const startDrag = (id: number, event: MouseEvent) => {
+  if (connectingFrom.value !== null) return // don't drag if we are trying to connect
   draggingNode.value = id
   const target = nodes.value.find(n => n.id === id)
   if (target) {
-    const elRect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-    // Find the canvas offset manually or just use screen delta
     mouseOffset.value = {
       x: event.clientX - target.x,
       y: event.clientY - target.y
@@ -45,7 +85,25 @@ const startDrag = (id: number, event: MouseEvent) => {
   }
 }
 
+const onNodeClick = (id: number) => {
+  if (connectingFrom.value !== null) {
+    if (connectingFrom.value !== id) {
+      connections.value.push({ from: connectingFrom.value, to: id })
+    }
+    connectingFrom.value = null
+  }
+}
+
 const onMouseMove = (event: MouseEvent) => {
+  const canvasEl = document.querySelector('.canvas')
+  if (canvasEl) {
+    const rect = canvasEl.getBoundingClientRect()
+    mousePos.value = {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top
+    }
+  }
+
   if (draggingNode.value !== null) {
     const target = nodes.value.find(n => n.id === draggingNode.value)
     if (target) {
@@ -59,26 +117,55 @@ const stopDrag = () => {
   draggingNode.value = null
 }
 
+const onGlobalClick = (e: MouseEvent) => {
+  hideContextMenu()
+  // if clicking outside a node while connecting, cancel connecting
+  const target = e.target as HTMLElement
+  if (!target.closest('.node') && connectingFrom.value !== null) {
+    connectingFrom.value = null
+  }
+}
+
 onMounted(() => {
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', stopDrag)
-  window.addEventListener('click', hideContextMenu)
+  window.addEventListener('click', onGlobalClick)
 })
 
 onUnmounted(() => {
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', stopDrag)
-  window.removeEventListener('click', hideContextMenu)
+  window.removeEventListener('click', onGlobalClick)
 })
 
-const getLines = () => {
-  const n1 = nodes.value[0]
-  const n2 = nodes.value[1]
-  const n3 = nodes.value[2]
-  return [
-    { x1: n1.x + 160, y1: n1.y + 30, x2: n2.x, y2: n2.y + 30 },
-    { x1: n1.x + 160, y1: n1.y + 30, x2: n3.x, y2: n3.y + 30 }
-  ]
+const getComputedLines = () => {
+  const lines = []
+  
+  for (let i = 0; i < connections.value.length; i++) {
+    const conn = connections.value[i]
+    const n1 = nodes.value.find(n => n.id === conn.from)
+    const n2 = nodes.value.find(n => n.id === conn.to)
+    if (n1 && n2) {
+      lines.push({
+        idx: i,
+        x1: n1.x + 80, y1: n1.y + 30,
+        x2: n2.x + 80, y2: n2.y + 30
+      })
+    }
+  }
+  return lines
+}
+
+const getActiveLine = () => {
+  if (connectingFrom.value === null) return null
+  const source = nodes.value.find(n => n.id === connectingFrom.value)
+  if (!source) return null
+  return {
+    x1: source.x + 80,
+    y1: source.y + 30,
+    x2: mousePos.value.x,
+    y2: mousePos.value.y
+  }
 }
 </script>
 
@@ -86,26 +173,35 @@ const getLines = () => {
   <div class="architecture-board">
     <div class="board-toolbar">
       <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <button class="btn">+ Add Node</button>
+      <button class="btn" @click="addNode">+ Add Node</button>
       <button class="btn btn-primary">Deploy Config</button>
     </div>
 
-    <div class="canvas">
+    <div class="canvas" @contextmenu.prevent>
       <div class="grid-bg"></div>
 
       <svg class="connections" width="100%" height="100%">
-        <line v-for="(line, idx) in getLines()" :key="idx"
+        <line v-for="line in getComputedLines()" :key="'conn-'+line.idx"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
-              stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 4"
+              stroke="var(--accent)" stroke-width="3" stroke-dasharray="6 4"
+              class="animated-line"
+              style="pointer-events: auto; cursor: pointer;"
+              @contextmenu.prevent.stop="openConnectionContextMenu(line.idx, $event)" />
+        
+        <line v-if="getActiveLine()"
+              :x1="getActiveLine()?.x1" :y1="getActiveLine()?.y1" 
+              :x2="getActiveLine()?.x2" :y2="getActiveLine()?.y2"
+              stroke="#f472b6" stroke-width="2" stroke-dasharray="4 4"
               class="animated-line" />
       </svg>
 
       <div v-for="node in nodes" :key="node.id"
            class="node"
-           :class="['node-' + node.type, { dragging: draggingNode === node.id }]"
+           :class="['node-' + node.type, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id }]"
            :style="{ left: node.x + 'px', top: node.y + 'px' }"
            @mousedown.left="startDrag(node.id, $event)"
-           @contextmenu.prevent="openContextMenu(node.id, $event)">
+           @click.stop="onNodeClick(node.id)"
+           @contextmenu.prevent.stop="openNodeContextMenu(node.id, $event)">
         <div class="node-indicator"></div>
         <span>{{ node.name }}</span>
       </div>
@@ -115,10 +211,17 @@ const getLines = () => {
     <div v-if="contextMenu.visible"
          class="context-menu"
          :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }">
-      <div class="menu-item" @click="handleMenuAction('edit')">Edit Configuration</div>
-      <div class="menu-item" @click="handleMenuAction('connect')">Connect Node</div>
-      <div class="menu-divider"></div>
-      <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Node</div>
+      
+      <template v-if="contextMenu.type === 'node'">
+        <div class="menu-item" @click="handleMenuAction('edit')">Edit Configuration</div>
+        <div class="menu-item" @click="handleMenuAction('connect')">Connect Node</div>
+        <div class="menu-divider"></div>
+        <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Node</div>
+      </template>
+
+      <template v-if="contextMenu.type === 'connection'">
+        <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
+      </template>
     </div>
   </div>
 </template>
@@ -190,6 +293,11 @@ const getLines = () => {
   pointer-events: none;
 }
 
+line.animated-line:hover {
+  stroke-width: 6;
+  filter: drop-shadow(0 0 8px var(--accent));
+}
+
 .animated-line {
   animation: dash 5s linear infinite;
 }
@@ -219,6 +327,11 @@ const getLines = () => {
   box-sizing: border-box;
 }
 
+.node.connecting {
+  border-color: #f472b6;
+  box-shadow: 0 0 20px rgba(244, 114, 182, 0.4);
+}
+
 .node:active, .node.dragging {
   cursor: grabbing;
   box-shadow: 0 0 24px rgba(139, 92, 246, 0.4);
@@ -227,7 +340,7 @@ const getLines = () => {
 }
 
 .node:hover {
-  border-color: rgba(255,255,255,0.2);
+  border-color: rgba(255,255,255,0.3);
 }
 
 .node-primary .node-indicator { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
