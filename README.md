@@ -7,10 +7,3 @@
 ```bash
 npm run start
 ```
-
-## 開発
-
-```bash
-npm run dev
-```
-
