@@ -1,27 +1,37 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
-  type DeviceNode,
-  type Connection,
   type NodeColor,
   type NodeEdit,
+  type LinkState,
   createDeviceNode,
   createConnection,
 } from '../shared/model'
+import { nodes, connections } from '../state/architecture'
+import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import NodeEditDialog from './NodeEditDialog.vue'
 
-const initialNodes = [
-  createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', device: { kind: 'Runner' } }),
-  createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
-  createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
-]
+// 実行中（開始・停止の処理中も含む）は構成を変更できない
+const locked = computed(() => simulation.status !== 'stopped')
+const isRunning = computed(() => simulation.status === 'running')
 
-const nodes = ref<DeviceNode[]>(initialNodes)
+const toggleSimulation = () => {
+  if (simulation.status === 'stopped') {
+    // 接続待ちの状態などは開始前に解除しておく
+    connectingFrom.value = null
+    editingNodeId.value = null
+    void startSimulation(nodes.value, connections.value)
+  } else if (simulation.status === 'running') {
+    void stopSimulation()
+  }
+}
 
-const connections = ref<Connection[]>([
-  createConnection(initialNodes[0].id, initialNodes[1].id),
-  createConnection(initialNodes[1].id, initialNodes[2].id),
-])
+const startButtonLabel = computed(() => ({
+  stopped: '▶ Start',
+  starting: 'Starting…',
+  running: '■ Stop',
+  stopping: 'Stopping…',
+})[simulation.status])
 
 const draggingNode = ref<string | null>(null)
 const mouseOffset = ref({ x: 0, y: 0 })
@@ -68,6 +78,10 @@ const hideContextMenu = () => {
 }
 
 const handleMenuAction = (action: string) => {
+  if (locked.value) {
+    hideContextMenu()
+    return
+  }
   if (action === 'delete') {
     if (contextMenu.value.type === 'node' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
@@ -86,6 +100,7 @@ const handleMenuAction = (action: string) => {
 }
 
 const addNode = () => {
+  if (locked.value) return
   const colors: NodeColor[] = ['primary', 'secondary', 'accent']
   const color = colors[Math.floor(Math.random() * colors.length)]
 
@@ -110,7 +125,7 @@ const startDrag = (id: string, event: MouseEvent) => {
 }
 
 const onNodeClick = (id: string) => {
-  if (connectingFrom.value !== null) {
+  if (connectingFrom.value !== null && !locked.value) {
     if (connectingFrom.value !== id) {
       connections.value.push(createConnection(connectingFrom.value, id))
     }
@@ -162,17 +177,32 @@ onUnmounted(() => {
   window.removeEventListener('click', onGlobalClick)
 })
 
+// 実行中のコネクションの状態ごとの線の色
+const LINK_COLORS: Record<LinkState, string> = {
+  connecting: '#facc15',
+  open: 'var(--accent)',
+  closed: '#71717a',
+  error: '#ef4444',
+}
+
 const getComputedLines = () => {
   const lines = []
-  
+
   for (const conn of connections.value) {
     const n1 = nodes.value.find(n => n.id === conn.from)
     const n2 = nodes.value.find(n => n.id === conn.to)
     if (n1 && n2) {
+      // 停止中は従来どおりの表示。実行中は状態で色分けし、open のときだけ流れるアニメーションにする
+      const state: LinkState | null = locked.value ? (simulation.links[conn.id] ?? 'connecting') : null
       lines.push({
         id: conn.id,
         x1: n1.x + 80, y1: n1.y + 30,
-        x2: n2.x + 80, y2: n2.y + 30
+        x2: n2.x + 80, y2: n2.y + 30,
+        color: state ? LINK_COLORS[state] : 'var(--accent)',
+        animated: state === null || state === 'open',
+        title: state
+          ? `${n1.name} → ${n2.name}: ${state}${simulation.linkErrors[conn.id] ? `（${simulation.linkErrors[conn.id]}）` : ''}`
+          : `${n1.name} → ${n2.name}`,
       })
     }
   }
@@ -196,8 +226,13 @@ const getActiveLine = () => {
   <div class="architecture-board">
     <div class="board-toolbar">
       <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <button class="btn" @click="addNode">+ Add Node</button>
-      <button class="btn btn-primary">Deploy Config</button>
+      <span v-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
+      <span v-else-if="isRunning" class="sim-status">● Running</span>
+      <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
+      <button class="btn"
+              :class="isRunning ? 'btn-stop' : 'btn-primary'"
+              :disabled="simulation.status === 'starting' || simulation.status === 'stopping'"
+              @click="toggleSimulation">{{ startButtonLabel }}</button>
     </div>
 
     <div class="canvas" @contextmenu.prevent>
@@ -206,10 +241,13 @@ const getActiveLine = () => {
       <svg class="connections" width="100%" height="100%">
         <line v-for="line in getComputedLines()" :key="line.id"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
-              stroke="var(--accent)" stroke-width="3" stroke-dasharray="6 4"
-              class="animated-line"
+              :stroke="line.color" stroke-width="3" stroke-dasharray="6 4"
+              class="link-line"
+              :class="{ 'animated-line': line.animated }"
               style="pointer-events: auto; cursor: pointer;"
-              @contextmenu.prevent.stop="openConnectionContextMenu(line.id, $event)" />
+              @contextmenu.prevent.stop="openConnectionContextMenu(line.id, $event)">
+          <title>{{ line.title }}</title>
+        </line>
         
         <line v-if="getActiveLine()"
               :x1="getActiveLine()?.x1" :y1="getActiveLine()?.y1" 
@@ -228,7 +266,9 @@ const getActiveLine = () => {
         <div class="node-indicator"></div>
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
-          <span class="node-kind">{{ node.device.kind }}</span>
+          <span class="node-kind">
+            {{ node.device.kind }}<template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+          </span>
         </div>
       </div>
     </div>
@@ -238,14 +278,16 @@ const getActiveLine = () => {
          class="context-menu"
          :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }">
       
-      <template v-if="contextMenu.type === 'node'">
+      <div v-if="locked" class="menu-item menu-disabled">実行中は編集できません（Stop してください）</div>
+
+      <template v-else-if="contextMenu.type === 'node'">
         <div class="menu-item" @click="handleMenuAction('edit')">Edit Configuration</div>
         <div class="menu-item" @click="handleMenuAction('connect')">Connect Node</div>
         <div class="menu-divider"></div>
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Node</div>
       </template>
 
-      <template v-if="contextMenu.type === 'connection'">
+      <template v-else-if="contextMenu.type === 'connection'">
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
       </template>
     </div>
@@ -305,6 +347,35 @@ const getActiveLine = () => {
   background: var(--accent-hover);
 }
 
+.btn-stop {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: white;
+}
+
+.btn-stop:hover {
+  background: #dc2626;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sim-status {
+  color: #10b981;
+  font-size: 0.85rem;
+}
+
+.sim-error {
+  color: #ef4444;
+  font-size: 0.85rem;
+  max-width: 420px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .canvas {
   flex: 1;
   position: relative;
@@ -325,7 +396,7 @@ const getActiveLine = () => {
   pointer-events: none;
 }
 
-line.animated-line:hover {
+line.link-line:hover {
   stroke-width: 6;
   filter: drop-shadow(0 0 8px var(--accent));
 }
@@ -434,6 +505,15 @@ line.animated-line:hover {
   height: 1px;
   background: var(--border-color);
   margin: 6px 0;
+}
+
+.menu-disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.menu-disabled:hover {
+  background: transparent;
 }
 
 .text-danger {
