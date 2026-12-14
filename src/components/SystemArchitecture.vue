@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   type DeviceNode,
   type Connection,
   type NodeColor,
+  type NodeEdit,
   createDeviceNode,
   createConnection,
 } from '../shared/model'
+import NodeEditDialog from './NodeEditDialog.vue'
 
 const initialNodes = [
   createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', device: { kind: 'Runner' } }),
@@ -49,6 +51,18 @@ const openConnectionContextMenu = (id: string, event: MouseEvent) => {
   }
 }
 
+const editingNodeId = ref<string | null>(null)
+const editingNode = computed(() => nodes.value.find(n => n.id === editingNodeId.value) ?? null)
+
+const saveNodeEdit = (edit: NodeEdit) => {
+  const target = editingNode.value
+  if (target) {
+    target.name = edit.name
+    target.device = edit.device
+  }
+  editingNodeId.value = null
+}
+
 const hideContextMenu = () => {
   contextMenu.value.visible = false
 }
@@ -63,6 +77,8 @@ const handleMenuAction = (action: string) => {
       const id = contextMenu.value.targetId
       connections.value = connections.value.filter(c => c.id !== id)
     }
+  } else if (action === 'edit' && contextMenu.value.type === 'node') {
+    editingNodeId.value = contextMenu.value.targetId
   } else if (action === 'connect' && contextMenu.value.type === 'node') {
     connectingFrom.value = contextMenu.value.targetId
   }
@@ -210,7 +226,10 @@ const getActiveLine = () => {
            @click.stop="onNodeClick(node.id)"
            @contextmenu.prevent.stop="openNodeContextMenu(node.id, $event)">
         <div class="node-indicator"></div>
-        <span>{{ node.name }}</span>
+        <div class="node-label">
+          <span class="node-name">{{ node.name }}</span>
+          <span class="node-kind">{{ node.device.kind }}</span>
+        </div>
       </div>
     </div>
 
@@ -230,6 +249,12 @@ const getActiveLine = () => {
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
       </template>
     </div>
+
+    <NodeEditDialog v-if="editingNode"
+                    :key="editingNode.id"
+                    :node="editingNode"
+                    @save="saveNodeEdit"
+                    @cancel="editingNodeId = null" />
   </div>
 </template>
 
@@ -353,6 +378,24 @@ line.animated-line:hover {
 .node-primary .node-indicator { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .node-secondary .node-indicator { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; }
 .node-accent .node-indicator { background: #10b981; box-shadow: 0 0 8px #10b981; }
+
+.node-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.node-name,
+.node-kind {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.node-kind {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
 
 .node-indicator {
   width: 12px;
