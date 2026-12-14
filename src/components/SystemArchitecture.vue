@@ -148,8 +148,11 @@ const startDrag = (id: string, event: MouseEvent) => {
 
 const onNodeClick = (id: string) => {
   if (connectingFrom.value !== null && !locked.value) {
-    if (connectingFrom.value !== id) {
-      connections.value.push(createConnection(connectingFrom.value, id))
+    const from = connectingFrom.value
+    // 自分自身への接続と、同じ向きの重複したコネクションは作らない
+    const exists = connections.value.some(c => c.from === from && c.to === id)
+    if (from !== id && !exists) {
+      connections.value.push(createConnection(from, id))
     }
     connectingFrom.value = null
   }
@@ -182,21 +185,34 @@ const onGlobalClick = (e: MouseEvent) => {
   hideContextMenu()
   // if clicking outside a node while connecting, cancel connecting
   const target = e.target as HTMLElement
+  // メニューの「Connect Node」のクリック自体はここにも届くので、キャンセル扱いにしない
+  if (target.closest('.context-menu')) return
   if (!target.closest('.node') && connectingFrom.value !== null) {
     connectingFrom.value = null
   }
+}
+
+// 接続待ちのときの接続元ノード名（バナー表示用）
+const connectingSourceName = computed(() =>
+  nodes.value.find(n => n.id === connectingFrom.value)?.name ?? null)
+
+// 接続待ちは Esc でキャンセル
+const onKeyDown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape') connectingFrom.value = null
 }
 
 onMounted(() => {
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', stopDrag)
   window.addEventListener('click', onGlobalClick)
+  window.addEventListener('keydown', onKeyDown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', stopDrag)
   window.removeEventListener('click', onGlobalClick)
+  window.removeEventListener('keydown', onKeyDown)
 })
 
 // 実行中のコネクションの状態ごとの線の色
@@ -259,7 +275,14 @@ const getActiveLine = () => {
               @click="toggleSimulation">{{ startButtonLabel }}</button>
     </div>
 
-    <div class="canvas" @contextmenu.prevent>
+    <div class="canvas" :class="{ 'is-connecting': connectingFrom !== null }" @contextmenu.prevent>
+      <!-- 接続先の選択中であることを示すバナー -->
+      <div v-if="connectingSourceName !== null" class="connect-banner">
+        <span class="connect-dot"></span>
+        <strong>{{ connectingSourceName }}</strong> から接続中 — 接続先のノードをクリック
+        <span class="connect-cancel">Esc / 何もない所をクリックでキャンセル</span>
+      </div>
+
       <div class="grid-bg"></div>
 
       <svg class="connections" width="100%" height="100%">
@@ -418,6 +441,64 @@ const getActiveLine = () => {
   position: relative;
   overflow: hidden;
   user-select: none;
+}
+
+.canvas.is-connecting {
+  cursor: crosshair;
+}
+
+/* 接続先にできるノード（接続元以外）は、マウスを乗せると強調する */
+.canvas.is-connecting .node:not(.connecting) {
+  cursor: pointer;
+}
+
+.canvas.is-connecting .node:not(.connecting):hover {
+  outline: 2px dashed #f472b6;
+  outline-offset: 3px;
+  box-shadow: 0 0 16px rgba(244, 114, 182, 0.4);
+}
+
+.connect-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid #f472b6;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.95);
+  box-shadow: 0 0 20px rgba(244, 114, 182, 0.35);
+  color: var(--text-main);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  /* バナーの上のクリックも、何もない所のクリック（キャンセル）として扱う */
+  pointer-events: none;
+}
+
+.connect-banner strong {
+  color: #f472b6;
+}
+
+.connect-cancel {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.connect-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f472b6;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.3; }
 }
 
 .grid-bg {
