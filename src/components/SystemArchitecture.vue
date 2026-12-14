@@ -192,6 +192,10 @@ const onGlobalClick = (e: MouseEvent) => {
   }
 }
 
+// 接続待ちのときの接続元ノード名（バナー表示用）
+const connectingSourceName = computed(() =>
+  nodes.value.find(n => n.id === connectingFrom.value)?.name ?? null)
+
 // 接続待ちは Esc でキャンセル
 const onKeyDown = (e: KeyboardEvent) => {
   if (e.key === 'Escape') connectingFrom.value = null
@@ -262,8 +266,7 @@ const getActiveLine = () => {
   <div class="architecture-board">
     <div class="board-toolbar">
       <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <span v-if="connectingFrom !== null" class="connect-hint">接続先のノードをクリック（Esc でキャンセル）</span>
-      <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
+      <span v-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
       <span v-else-if="isRunning" class="sim-status">● Running</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
@@ -272,7 +275,14 @@ const getActiveLine = () => {
               @click="toggleSimulation">{{ startButtonLabel }}</button>
     </div>
 
-    <div class="canvas" @contextmenu.prevent>
+    <div class="canvas" :class="{ 'is-connecting': connectingFrom !== null }" @contextmenu.prevent>
+      <!-- 接続先の選択中であることを示すバナー -->
+      <div v-if="connectingSourceName !== null" class="connect-banner">
+        <span class="connect-dot"></span>
+        <strong>{{ connectingSourceName }}</strong> から接続中 — 接続先のノードをクリック
+        <span class="connect-cancel">Esc / 何もない所をクリックでキャンセル</span>
+      </div>
+
       <div class="grid-bg"></div>
 
       <svg class="connections" width="100%" height="100%">
@@ -412,11 +422,6 @@ const getActiveLine = () => {
   cursor: not-allowed;
 }
 
-.connect-hint {
-  color: #f472b6;
-  font-size: 0.85rem;
-}
-
 .sim-status {
   color: #10b981;
   font-size: 0.85rem;
@@ -436,6 +441,64 @@ const getActiveLine = () => {
   position: relative;
   overflow: hidden;
   user-select: none;
+}
+
+.canvas.is-connecting {
+  cursor: crosshair;
+}
+
+/* 接続先にできるノード（接続元以外）は、マウスを乗せると強調する */
+.canvas.is-connecting .node:not(.connecting) {
+  cursor: pointer;
+}
+
+.canvas.is-connecting .node:not(.connecting):hover {
+  outline: 2px dashed #f472b6;
+  outline-offset: 3px;
+  box-shadow: 0 0 16px rgba(244, 114, 182, 0.4);
+}
+
+.connect-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid #f472b6;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.95);
+  box-shadow: 0 0 20px rgba(244, 114, 182, 0.35);
+  color: var(--text-main);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  /* バナーの上のクリックも、何もない所のクリック（キャンセル）として扱う */
+  pointer-events: none;
+}
+
+.connect-banner strong {
+  color: #f472b6;
+}
+
+.connect-cancel {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.connect-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f472b6;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.3; }
 }
 
 .grid-bg {
