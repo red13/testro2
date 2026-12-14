@@ -148,8 +148,11 @@ const startDrag = (id: string, event: MouseEvent) => {
 
 const onNodeClick = (id: string) => {
   if (connectingFrom.value !== null && !locked.value) {
-    if (connectingFrom.value !== id) {
-      connections.value.push(createConnection(connectingFrom.value, id))
+    const from = connectingFrom.value
+    // 自分自身への接続と、同じ向きの重複したコネクションは作らない
+    const exists = connections.value.some(c => c.from === from && c.to === id)
+    if (from !== id && !exists) {
+      connections.value.push(createConnection(from, id))
     }
     connectingFrom.value = null
   }
@@ -182,21 +185,30 @@ const onGlobalClick = (e: MouseEvent) => {
   hideContextMenu()
   // if clicking outside a node while connecting, cancel connecting
   const target = e.target as HTMLElement
+  // メニューの「Connect Node」のクリック自体はここにも届くので、キャンセル扱いにしない
+  if (target.closest('.context-menu')) return
   if (!target.closest('.node') && connectingFrom.value !== null) {
     connectingFrom.value = null
   }
+}
+
+// 接続待ちは Esc でキャンセル
+const onKeyDown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape') connectingFrom.value = null
 }
 
 onMounted(() => {
   window.addEventListener('mousemove', onMouseMove)
   window.addEventListener('mouseup', stopDrag)
   window.addEventListener('click', onGlobalClick)
+  window.addEventListener('keydown', onKeyDown)
 })
 
 onUnmounted(() => {
   window.removeEventListener('mousemove', onMouseMove)
   window.removeEventListener('mouseup', stopDrag)
   window.removeEventListener('click', onGlobalClick)
+  window.removeEventListener('keydown', onKeyDown)
 })
 
 // 実行中のコネクションの状態ごとの線の色
@@ -250,7 +262,8 @@ const getActiveLine = () => {
   <div class="architecture-board">
     <div class="board-toolbar">
       <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <span v-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
+      <span v-if="connectingFrom !== null" class="connect-hint">接続先のノードをクリック（Esc でキャンセル）</span>
+      <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
       <span v-else-if="isRunning" class="sim-status">● Running</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
@@ -397,6 +410,11 @@ const getActiveLine = () => {
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.connect-hint {
+  color: #f472b6;
+  font-size: 0.85rem;
 }
 
 .sim-status {
