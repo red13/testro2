@@ -1,5 +1,5 @@
 import { reactive, readonly } from 'vue'
-import type { Connection, DeviceNode, LinkState, SimEvent } from '../shared/model'
+import type { Connection, DeviceNode, LinkState, SendData, SimEvent } from '../shared/model'
 
 export type SimStatus = 'stopped' | 'starting' | 'running' | 'stopping'
 
@@ -92,5 +92,18 @@ export const stopSimulation = async () => {
     state.links = {}
     state.linkErrors = {}
     state.status = 'stopped'
+  }
+}
+
+// ---- 送信 ----
+
+/** コネクション経由でデータを送る。失敗したらエラーメッセージ付きの Error を投げる */
+export const sendData = async (connectionId: string, data: SendData): Promise<void> => {
+  const sim = api()
+  if (!sim || state.status !== 'running') throw new Error('シミュレーションが実行中ではありません')
+  try {
+    await sim.send(connectionId, data)
+  } catch (err) {
+    throw new Error(message(err))
   }
 }

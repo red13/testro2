@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   type NodeColor,
   type NodeEdit,
@@ -10,6 +10,7 @@ import {
 import { nodes, connections } from '../state/architecture'
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import NodeEditDialog from './NodeEditDialog.vue'
+import SendDataPanel from './SendDataPanel.vue'
 
 // 実行中（開始・停止の処理中も含む）は構成を変更できない
 const locked = computed(() => simulation.status !== 'stopped')
@@ -25,6 +26,20 @@ const toggleSimulation = () => {
     void stopSimulation()
   }
 }
+
+// データ送信パネルで選んでいるコネクション
+const sendingConnectionId = ref<string | null>(null)
+const sendingRoute = computed(() => {
+  const conn = connections.value.find(c => c.id === sendingConnectionId.value)
+  if (!conn) return null
+  const name = (id: string) => nodes.value.find(n => n.id === id)?.name ?? '?'
+  return { connectionId: conn.id, fromName: name(conn.from), toName: name(conn.to) }
+})
+
+// 停止したら送信パネルを閉じる
+watch(() => simulation.status, status => {
+  if (status !== 'running') sendingConnectionId.value = null
+})
 
 const startButtonLabel = computed(() => ({
   stopped: '▶ Start',
@@ -78,6 +93,11 @@ const hideContextMenu = () => {
 }
 
 const handleMenuAction = (action: string) => {
+  if (action === 'send' && contextMenu.value.type === 'connection' && isRunning.value) {
+    sendingConnectionId.value = contextMenu.value.targetId
+    hideContextMenu()
+    return
+  }
   if (locked.value) {
     hideContextMenu()
     return
@@ -271,6 +291,11 @@ const getActiveLine = () => {
           </span>
         </div>
       </div>
+
+      <SendDataPanel v-if="sendingRoute"
+                     :key="sendingRoute.connectionId"
+                     v-bind="sendingRoute"
+                     @close="sendingConnectionId = null" />
     </div>
 
     <!-- Context Menu -->
@@ -278,7 +303,13 @@ const getActiveLine = () => {
          class="context-menu"
          :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }">
       
-      <div v-if="locked" class="menu-item menu-disabled">実行中は編集できません（Stop してください）</div>
+      <template v-if="locked">
+        <template v-if="contextMenu.type === 'connection' && isRunning">
+          <div class="menu-item" @click="handleMenuAction('send')">Send Data</div>
+          <div class="menu-divider"></div>
+        </template>
+        <div class="menu-item menu-disabled">実行中は編集できません（Stop してください）</div>
+      </template>
 
       <template v-else-if="contextMenu.type === 'node'">
         <div class="menu-item" @click="handleMenuAction('edit')">Edit Configuration</div>
