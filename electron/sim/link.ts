@@ -1,7 +1,8 @@
 import net from 'node:net'
 import { EventEmitter } from 'node:events'
+import type { LinkState } from '../../src/shared/model'
 
-export type LinkState = 'connecting' | 'open' | 'closed' | 'error'
+export type { LinkState }
 
 export type LinkStateChange = {
   connectionId: string

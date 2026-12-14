@@ -1,0 +1,8 @@
+// IPC チャンネル名（main と preload で共用）
+// preload は sandbox で動き node:net などを読めないため、このファイルは何も import しない
+export const SIM_CHANNEL = {
+  start: 'sim:start',
+  stop: 'sim:stop',
+  send: 'sim:send',
+  event: 'sim:event',
+} as const

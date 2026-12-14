@@ -65,3 +65,34 @@ export const createConnection = (from: string, to: string): Connection => ({
   to,
   transport: 'tcp',
 })
+
+// ---- シミュレーション（main プロセス）とのやりとり ----
+
+/** コネクションの状態 */
+export type LinkState = 'connecting' | 'open' | 'closed' | 'error'
+
+/** シミュレーション開始時に渡す構成 */
+export type SimConfig = {
+  nodes: DeviceNode[]
+  connections: Connection[]
+}
+
+/** 送信データ。テキスト（UTF-8）か HEX（例: '01 02 FF'）のどちらか */
+export type SendData = { text: string } | { hex: string }
+
+/** main プロセスから通知されるイベント。at は発生時刻（ms） */
+export type SimEvent =
+  | { type: 'sent'; at: number; connectionId: string; from: string; to: string; bytes: Uint8Array }
+  | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
+  | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
+  | { type: 'error'; at: number; nodeId?: string; message: string }
+
+/** preload が window.sim として公開する API */
+export type SimApi = {
+  /** 開始し、ノードID → 実ポート の対応を返す */
+  start(config: SimConfig): Promise<{ ports: Record<string, number> }>
+  stop(): Promise<void>
+  send(connectionId: string, data: SendData): Promise<void>
+  /** イベントを購読する。戻り値の関数で購読解除 */
+  onEvent(callback: (event: SimEvent) => void): () => void
+}

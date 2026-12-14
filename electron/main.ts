@@ -1,7 +1,9 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { createSimHandlers } from './sim/handlers'
+import { SIM_CHANNEL } from './sim/channels'
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -34,11 +36,6 @@ function createWindow() {
     },
   })
 
-  // Test active push message to Renderer-process.
-  win.webContents.on('did-finish-load', () => {
-    win?.webContents.send('main-process-message', (new Date).toLocaleString())
-  })
-
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
   } else {
@@ -63,6 +60,20 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) {
     createWindow()
   }
+})
+
+// ---- デバイス間通信シミュレーション ----
+const sim = createSimHandlers(event => {
+  if (win && !win.isDestroyed()) win.webContents.send(SIM_CHANNEL.event, event)
+})
+
+ipcMain.handle(SIM_CHANNEL.start, (_, config) => sim.start(config))
+ipcMain.handle(SIM_CHANNEL.stop, () => sim.stop())
+ipcMain.handle(SIM_CHANNEL.send, (_, connectionId, data) => sim.send(connectionId, data))
+
+// 終了時に待ち受けポートとソケットを閉じる
+app.on('before-quit', () => {
+  void sim.stop()
 })
 
 app.whenReady().then(createWindow)
