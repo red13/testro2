@@ -4,10 +4,11 @@ import { SIM_CHANNEL } from './sim/channels'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
 const sim: SimApi = {
-  // Vue の reactive な値（Proxy）は IPC で送れないため、プレーンなオブジェクトにしてから渡す
-  start: config => ipcRenderer.invoke(SIM_CHANNEL.start, JSON.parse(JSON.stringify(config))),
+  // 引数は contextBridge を通った時点でコピー済み。Vue のリアクティブな値（Proxy）は
+  // contextBridge を通れないので、呼び出す側（renderer）でプレーンにしてから渡すこと
+  start: config => ipcRenderer.invoke(SIM_CHANNEL.start, config),
   stop: () => ipcRenderer.invoke(SIM_CHANNEL.stop),
-  send: (connectionId, data) => ipcRenderer.invoke(SIM_CHANNEL.send, connectionId, { ...data }),
+  send: (connectionId, data) => ipcRenderer.invoke(SIM_CHANNEL.send, connectionId, data),
   onEvent: callback => {
     const listener = (_: IpcRendererEvent, event: SimEvent) => callback(event)
     ipcRenderer.on(SIM_CHANNEL.event, listener)
