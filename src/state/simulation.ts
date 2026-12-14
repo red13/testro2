@@ -68,7 +68,10 @@ export const startSimulation = async (nodes: DeviceNode[], connections: Connecti
   state.links = {}
   state.linkErrors = {}
   try {
-    const { ports } = await sim.start({ nodes, connections })
+    // Vue のリアクティブな値（Proxy）は contextBridge を通るときにコピーできず
+    // "An object could not be cloned" になるため、プレーンなオブジェクトにしてから渡す
+    const config = JSON.parse(JSON.stringify({ nodes, connections }))
+    const { ports } = await sim.start(config)
     state.ports = ports
     state.status = 'running'
   } catch (err) {
