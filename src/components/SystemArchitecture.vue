@@ -1,26 +1,35 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
+import {
+  type DeviceNode,
+  type Connection,
+  type NodeColor,
+  createDeviceNode,
+  createConnection,
+} from '../shared/model'
 
-const nodes = ref([
-  { id: 1, name: 'Test Runner', x: 200, y: 150, type: 'primary' },
-  { id: 2, name: 'Testee', x: 500, y: 100, type: 'secondary' },
-  { id: 3, name: 'Stub', x: 500, y: 250, type: 'accent' }
+const initialNodes = [
+  createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', device: { kind: 'Runner' } }),
+  createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
+  createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
+]
+
+const nodes = ref<DeviceNode[]>(initialNodes)
+
+const connections = ref<Connection[]>([
+  createConnection(initialNodes[0].id, initialNodes[1].id),
+  createConnection(initialNodes[1].id, initialNodes[2].id),
 ])
 
-const connections = ref<{from: number, to: number}[]>([
-  { from: 1, to: 2 },
-  { from: 2, to: 3 }
-])
-
-const draggingNode = ref<number | null>(null)
+const draggingNode = ref<string | null>(null)
 const mouseOffset = ref({ x: 0, y: 0 })
 
-const connectingFrom = ref<number | null>(null)
+const connectingFrom = ref<string | null>(null)
 const mousePos = ref({ x: 0, y: 0 })
 
-const contextMenu = ref({ visible: false, x: 0, y: 0, targetId: null as number | null, type: 'node' as 'node'|'connection' })
+const contextMenu = ref({ visible: false, x: 0, y: 0, targetId: null as string | null, type: 'node' as 'node'|'connection' })
 
-const openNodeContextMenu = (id: number, event: MouseEvent) => {
+const openNodeContextMenu = (id: string, event: MouseEvent) => {
   contextMenu.value = {
     visible: true,
     x: event.clientX,
@@ -30,12 +39,12 @@ const openNodeContextMenu = (id: number, event: MouseEvent) => {
   }
 }
 
-const openConnectionContextMenu = (idx: number, event: MouseEvent) => {
+const openConnectionContextMenu = (id: string, event: MouseEvent) => {
   contextMenu.value = {
     visible: true,
     x: event.clientX,
     y: event.clientY,
-    targetId: idx,
+    targetId: id,
     type: 'connection'
   }
 }
@@ -51,7 +60,8 @@ const handleMenuAction = (action: string) => {
       nodes.value = nodes.value.filter(n => n.id !== id)
       connections.value = connections.value.filter(c => c.from !== id && c.to !== id)
     } else if (contextMenu.value.type === 'connection' && contextMenu.value.targetId !== null) {
-      connections.value.splice(contextMenu.value.targetId, 1)
+      const id = contextMenu.value.targetId
+      connections.value = connections.value.filter(c => c.id !== id)
     }
   } else if (action === 'connect' && contextMenu.value.type === 'node') {
     connectingFrom.value = contextMenu.value.targetId
@@ -60,20 +70,18 @@ const handleMenuAction = (action: string) => {
 }
 
 const addNode = () => {
-  const newId = Date.now()
-  const types = ['primary', 'secondary', 'accent']
-  const randomType = types[Math.floor(Math.random() * types.length)]
-  
-  nodes.value.push({
-    id: newId,
+  const colors: NodeColor[] = ['primary', 'secondary', 'accent']
+  const color = colors[Math.floor(Math.random() * colors.length)]
+
+  nodes.value.push(createDeviceNode({
     name: 'New Node',
     x: 100 + Math.random() * 200,
     y: 100 + Math.random() * 200,
-    type: randomType
-  })
+    color,
+  }))
 }
 
-const startDrag = (id: number, event: MouseEvent) => {
+const startDrag = (id: string, event: MouseEvent) => {
   if (connectingFrom.value !== null) return // don't drag if we are trying to connect
   draggingNode.value = id
   const target = nodes.value.find(n => n.id === id)
@@ -85,10 +93,10 @@ const startDrag = (id: number, event: MouseEvent) => {
   }
 }
 
-const onNodeClick = (id: number) => {
+const onNodeClick = (id: string) => {
   if (connectingFrom.value !== null) {
     if (connectingFrom.value !== id) {
-      connections.value.push({ from: connectingFrom.value, to: id })
+      connections.value.push(createConnection(connectingFrom.value, id))
     }
     connectingFrom.value = null
   }
@@ -141,13 +149,12 @@ onUnmounted(() => {
 const getComputedLines = () => {
   const lines = []
   
-  for (let i = 0; i < connections.value.length; i++) {
-    const conn = connections.value[i]
+  for (const conn of connections.value) {
     const n1 = nodes.value.find(n => n.id === conn.from)
     const n2 = nodes.value.find(n => n.id === conn.to)
     if (n1 && n2) {
       lines.push({
-        idx: i,
+        id: conn.id,
         x1: n1.x + 80, y1: n1.y + 30,
         x2: n2.x + 80, y2: n2.y + 30
       })
@@ -181,12 +188,12 @@ const getActiveLine = () => {
       <div class="grid-bg"></div>
 
       <svg class="connections" width="100%" height="100%">
-        <line v-for="line in getComputedLines()" :key="'conn-'+line.idx"
+        <line v-for="line in getComputedLines()" :key="line.id"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
               stroke="var(--accent)" stroke-width="3" stroke-dasharray="6 4"
               class="animated-line"
               style="pointer-events: auto; cursor: pointer;"
-              @contextmenu.prevent.stop="openConnectionContextMenu(line.idx, $event)" />
+              @contextmenu.prevent.stop="openConnectionContextMenu(line.id, $event)" />
         
         <line v-if="getActiveLine()"
               :x1="getActiveLine()?.x1" :y1="getActiveLine()?.y1" 
@@ -197,7 +204,7 @@ const getActiveLine = () => {
 
       <div v-for="node in nodes" :key="node.id"
            class="node"
-           :class="['node-' + node.type, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id }]"
+           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id }]"
            :style="{ left: node.x + 'px', top: node.y + 'px' }"
            @mousedown.left="startDrag(node.id, $event)"
            @click.stop="onNodeClick(node.id)"
