@@ -1,24 +1,20 @@
-import { ipcRenderer, contextBridge } from 'electron'
+import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
+import type { SimApi, SimEvent } from '../src/shared/model'
+import { SIM_CHANNEL } from './sim/channels'
 
-// --------- Expose some API to the Renderer process ---------
-contextBridge.exposeInMainWorld('ipcRenderer', {
-  on(...args: Parameters<typeof ipcRenderer.on>) {
-    const [channel, listener] = args
-    return ipcRenderer.on(channel, (event, ...args) => listener(event, ...args))
+// --------- シミュレーション用の API だけを renderer に公開する ---------
+const sim: SimApi = {
+  // Vue の reactive な値（Proxy）は IPC で送れないため、プレーンなオブジェクトにしてから渡す
+  start: config => ipcRenderer.invoke(SIM_CHANNEL.start, JSON.parse(JSON.stringify(config))),
+  stop: () => ipcRenderer.invoke(SIM_CHANNEL.stop),
+  send: (connectionId, data) => ipcRenderer.invoke(SIM_CHANNEL.send, connectionId, { ...data }),
+  onEvent: callback => {
+    const listener = (_: IpcRendererEvent, event: SimEvent) => callback(event)
+    ipcRenderer.on(SIM_CHANNEL.event, listener)
+    return () => {
+      ipcRenderer.off(SIM_CHANNEL.event, listener)
+    }
   },
-  off(...args: Parameters<typeof ipcRenderer.off>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.off(channel, ...omit)
-  },
-  send(...args: Parameters<typeof ipcRenderer.send>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.send(channel, ...omit)
-  },
-  invoke(...args: Parameters<typeof ipcRenderer.invoke>) {
-    const [channel, ...omit] = args
-    return ipcRenderer.invoke(channel, ...omit)
-  },
+}
 
-  // You can expose other APTs you need here.
-  // ...
-})
+contextBridge.exposeInMainWorld('sim', sim)
