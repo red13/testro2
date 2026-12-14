@@ -89,10 +89,37 @@ export type SimEvent =
 
 /** preload が window.sim として公開する API */
 export type SimApi = {
-  /** 開始し、ノードID → 実ポート の対応を返す */
-  start(config: SimConfig): Promise<{ ports: Record<string, number> }>
+  /** 開始し、ノードID → 実ポート の対応と、通信ログのファイルパス（出力しない設定なら null）を返す */
+  start(config: SimConfig): Promise<{ ports: Record<string, number>; logFile: string | null }>
   stop(): Promise<void>
   send(connectionId: string, data: SendData): Promise<void>
   /** イベントを購読する。戻り値の関数で購読解除 */
   onEvent(callback: (event: SimEvent) => void): () => void
+}
+
+// ---- アプリの設定 ----
+
+export type AppSettings = {
+  log: {
+    /** 通信ログをファイルに出力するか */
+    enabled: boolean
+    /** 保存先フォルダ。空文字なら既定（アプリのデータフォルダ/logs） */
+    dir: string
+  }
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  log: { enabled: true, dir: '' },
+}
+
+/** preload が window.settings として公開する API */
+export type SettingsApi = {
+  /** 設定と、既定の通信ログ保存先を返す */
+  get(): Promise<{ settings: AppSettings; defaultLogDir: string }>
+  /** 設定を更新し、更新後の設定を返す */
+  update(patch: { log?: Partial<AppSettings['log']> }): Promise<AppSettings>
+  /** フォルダ選択ダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  chooseLogDir(): Promise<string | null>
+  /** 通信ログの保存先フォルダを OS のファイルマネージャで開く */
+  openLogDir(): Promise<void>
 }

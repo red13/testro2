@@ -25,4 +25,6 @@ declare namespace NodeJS {
 interface Window {
   /** デバイス間通信シミュレーションの API */
   sim: import('../src/shared/model').SimApi
+  /** アプリの設定の API */
+  settings: import('../src/shared/model').SettingsApi
 }
