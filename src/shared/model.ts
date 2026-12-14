@@ -24,6 +24,9 @@ export type DeviceNode = {
   device: DeviceInfo
 }
 
+/** 編集ダイアログで変更できる項目 */
+export type NodeEdit = Pick<DeviceNode, 'name' | 'device'>
+
 /** 通信方式。まずは TCP のみ */
 export type Transport = 'tcp'
 
