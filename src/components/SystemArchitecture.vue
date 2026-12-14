@@ -11,6 +11,8 @@ import { nodes, connections } from '../state/architecture'
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import NodeEditDialog from './NodeEditDialog.vue'
 import SendDataPanel from './SendDataPanel.vue'
+import CommLogPanel from './CommLogPanel.vue'
+import { commLog } from '../state/commLog'
 
 // 実行中（開始・停止の処理中も含む）は構成を変更できない
 const locked = computed(() => simulation.status !== 'stopped')
@@ -220,6 +222,8 @@ const getComputedLines = () => {
         x2: n2.x + 80, y2: n2.y + 30,
         color: state ? LINK_COLORS[state] : 'var(--accent)',
         animated: state === null || state === 'open',
+        // 送信した直後は線を強調表示する
+        flashing: !!commLog.flashing[conn.id],
         title: state
           ? `${n1.name} → ${n2.name}: ${state}${simulation.linkErrors[conn.id] ? `（${simulation.linkErrors[conn.id]}）` : ''}`
           : `${n1.name} → ${n2.name}`,
@@ -263,7 +267,7 @@ const getActiveLine = () => {
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
               :stroke="line.color" stroke-width="3" stroke-dasharray="6 4"
               class="link-line"
-              :class="{ 'animated-line': line.animated }"
+              :class="{ 'animated-line': line.animated, flashing: line.flashing }"
               style="pointer-events: auto; cursor: pointer;"
               @contextmenu.prevent.stop="openConnectionContextMenu(line.id, $event)">
           <title>{{ line.title }}</title>
@@ -297,6 +301,8 @@ const getActiveLine = () => {
                      v-bind="sendingRoute"
                      @close="sendingConnectionId = null" />
     </div>
+
+    <CommLogPanel />
 
     <!-- Context Menu -->
     <div v-if="contextMenu.visible"
@@ -425,6 +431,12 @@ const getActiveLine = () => {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+
+line.link-line.flashing {
+  stroke: #60a5fa;
+  stroke-width: 6;
+  filter: drop-shadow(0 0 8px #60a5fa);
 }
 
 line.link-line:hover {
