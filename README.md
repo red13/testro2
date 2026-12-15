@@ -1,18 +1,119 @@
-# Vue 3 + TypeScript + Vite
+# testro2
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+組み込み開発向けのテスト環境を構築するためのデスクトップアプリです。
 
-## Recommended IDE Setup
+テスト対象のデバイスと、その周りのデバイス（テストランナー・スタブなど）を画面上にノードとして並べ、ノード同士をつないで、デバイス間の通信を PC 上で模擬します。各ノードは仮想デバイスとして実際に TCP で待ち受け、コネクションは実際の TCP ソケットでデータを送ります。
 
-- [VS Code](https://code.visualstudio.com/) + [Volar](https://marketplace.visualstudio.com/items?itemName=Vue.volar) (and disable Vetur) + [TypeScript Vue Plugin (Volar)](https://marketplace.visualstudio.com/items?itemName=Vue.vscode-typescript-vue-plugin).
+## できること
 
-## Type Support For `.vue` Imports in TS
+- **構成の編集**（System Architecture 画面）
+  - ノード（デバイス）の追加・削除・ドラッグでの配置
+  - ノードのデバイス情報（名前・種別・host・port）の編集
+  - ノード同士の接続（コネクション）の追加・削除
+- **通信の模擬**
+  - Start / Stop で、全ノードを仮想デバイス（TCP サーバー）として起動・停止
+  - コネクションを指定して、テキスト（UTF-8）または HEX でデータを送信
+  - 各ノードに割り当てられたポートと、コネクションの状態（接続中・接続済み・切断・エラー）を画面に表示
+- **通信ログ**
+  - 送受信・接続状態の変化・エラーを画面下部のパネルに表示（時刻・送信元 → 送信先・HEX と ASCII）
+  - シミュレーション1回（Start〜Stop）ごとに、ログを JSON Lines のファイルに記録
 
-TypeScript cannot handle type information for `.vue` imports by default, so we replace the `tsc` CLI with `vue-tsc` for type checking. In editors, we need [TypeScript Vue Plugin (Volar)](https://marketplace.visualstudio.com/items?itemName=Vue.vscode-typescript-vue-plugin) to make the TypeScript language service aware of `.vue` types.
+## 必要な環境
 
-If the standalone TypeScript plugin doesn't feel fast enough to you, Volar has also implemented a [Take Over Mode](https://github.com/johnsoncodehk/volar/discussions/471#discussioncomment-1361669) that is more performant. You can enable it by the following steps:
+- Node.js 18 以上
+- Windows / macOS / Linux
 
-1. Disable the built-in TypeScript Extension
-   1. Run `Extensions: Show Built-in Extensions` from VSCode's command palette
-   2. Find `TypeScript and JavaScript Language Features`, right click and select `Disable (Workspace)`
-2. Reload the VSCode window by running `Developer: Reload Window` from the command palette.
+## はじめかた
+
+```bash
+npm install
+npm run dev
+```
+
+`npm run dev` で開発用にアプリが起動します。
+
+### ビルド
+
+```bash
+npm run build
+```
+
+型チェック（`vue-tsc`）→ ビルド（Vite）→ インストーラーの作成（electron-builder）を行います。インストーラーは `release/<バージョン>/` に出力されます。electron-builder は基本的に、配布先と同じ OS 上で実行してください。
+
+## 使いかた
+
+1. サイドバーの **System Architecture** を開く
+2. **+ Add Node** でノードを追加し、右クリック →「Edit Configuration」で名前やデバイス情報を設定する
+   - port を `0` にすると、起動時に空いているポートが自動で割り当てられる
+3. 接続元のノードを右クリック →「Connect Node」を選び、接続先のノードをクリックする
+   - 接続先を選んでいる間はキャンバス上部にバナーが出る。Esc または何もない所をクリックでキャンセル
+4. ツールバーの **▶ Start** でシミュレーションを開始する
+   - 実行中は構成を変更できない（ノードのドラッグのみ可）
+5. コネクションの線を右クリック →「Send Data」で送信パネルを開き、データを送る
+   - Text / HEX を切り替えられる。HEX は `01 02 FF` / `0102ff` / `0x01,0x02` の形式で入力
+   - Ctrl+Enter（Mac は Cmd+Enter）でも送信できる
+6. 画面下部の **Communication Log** で送受信を確認する
+7. **■ Stop** で停止する
+
+### 通信ログファイル
+
+サイドバーの **Settings** で、ファイル出力の ON/OFF と保存先を設定できます（既定は ON）。
+
+既定の保存先は、アプリのデータフォルダの `logs/` です。
+
+| OS | 既定の保存先 |
+|---|---|
+| Windows | `%APPDATA%\testro2\logs` |
+| macOS | `~/Library/Application Support/testro2/logs` |
+| Linux | `~/.config/testro2/logs` |
+
+ファイル名は開始時刻（例: `20261214-130501.jsonl`）で、1行に1つのイベントを JSON で記録します。
+
+```json
+{"at":"2026-12-14T13:05:01.123+09:00","type":"sent","from":"Device1","to":"Device2","connectionId":"...","size":5,"hex":"48 65 6C 6C 6F"}
+```
+
+| type | 内容 |
+|---|---|
+| `start` | 1行目。構成（ノード・コネクション） |
+| `listening` | 実際に割り当てられたポート |
+| `sent` / `received` | 送信・受信したデータ |
+| `linkState` | コネクションの状態変化 |
+| `error` | エラー |
+| `stop` | 最終行 |
+
+## 制限事項
+
+- 通信は TCP のみで、同じ PC 内（localhost）での模擬を前提としています
+- TCP はデータの区切りを保たないため、続けて送ったデータが受信側で1回分にまとまって届くことがあります（フレーミングは未対応）
+- 構成の保存・読み込みは未対応です（[#19](https://github.com/red13/testro2/issues/19)）
+
+## ディレクトリ構成
+
+```
+electron/            Electron の main プロセス
+  main.ts            ウィンドウ作成・IPC の登録
+  preload.ts         画面に公開する API（window.sim / window.settings）
+  settings.ts        アプリ設定の保存・読み込み
+  sim/               通信の模擬
+    device.ts        仮想デバイス（TCP サーバー）
+    link.ts          コネクション（TCP クライアント）
+    manager.ts       デバイスとコネクションの起動・停止・送受信
+    handlers.ts      IPC から呼ばれる処理
+    logWriter.ts     通信ログファイルの書き出し
+src/                 画面（Vue 3）
+  components/        画面の部品
+  state/             画面の状態（構成・シミュレーション・通信ログ）
+  shared/            画面と main で共用する型と処理
+```
+
+## 技術スタック
+
+Electron / Vue 3 / TypeScript / Vite / electron-builder
+
+プロジェクトのひな形（Vue 3 + TypeScript + Vite）の説明は [readme_vue3.md](readme_vue3.md) にあります。
+
+## 開発の進めかた
+
+- 開発は `develop` ブランチで行い、リリース時に `main` へマージします
+- 作業は Issue 単位でブランチを切り（例: `feature/20-log-file`）、`develop` への Pull Request でマージします
