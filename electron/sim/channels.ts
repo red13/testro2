@@ -6,3 +6,10 @@ export const SIM_CHANNEL = {
   send: 'sim:send',
   event: 'sim:event',
 } as const
+
+export const SETTINGS_CHANNEL = {
+  get: 'settings:get',
+  update: 'settings:update',
+  chooseLogDir: 'settings:chooseLogDir',
+  openLogDir: 'settings:openLogDir',
+} as const

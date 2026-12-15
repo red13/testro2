@@ -1,9 +1,11 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, type OpenDialogOptions } from 'electron'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import fs from 'node:fs'
 import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
-import { SIM_CHANNEL } from './sim/channels'
+import { SIM_CHANNEL, SETTINGS_CHANNEL } from './sim/channels'
+import { createSettingsStore } from './settings'
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -63,8 +65,31 @@ app.on('activate', () => {
 })
 
 // ---- デバイス間通信シミュレーション ----
+// ---- 設定 ----
+const settings = createSettingsStore(path.join(app.getPath('userData'), 'settings.json'))
+const defaultLogDir = () => path.join(app.getPath('userData'), 'logs')
+/** 通信ログの保存先（設定が空なら既定のフォルダ） */
+const logDir = () => settings.get().log.dir || defaultLogDir()
+
+ipcMain.handle(SETTINGS_CHANNEL.get, () => ({ settings: settings.get(), defaultLogDir: defaultLogDir() }))
+ipcMain.handle(SETTINGS_CHANNEL.update, (_, patch) => settings.update(patch))
+ipcMain.handle(SETTINGS_CHANNEL.chooseLogDir, async () => {
+  const options: OpenDialogOptions = { title: '通信ログの保存先', defaultPath: logDir(), properties: ['openDirectory', 'createDirectory'] }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+ipcMain.handle(SETTINGS_CHANNEL.openLogDir, async () => {
+  const dir = logDir()
+  fs.mkdirSync(dir, { recursive: true })
+  const error = await shell.openPath(dir)
+  if (error) throw new Error(error)
+})
+
 const sim = createSimHandlers(event => {
   if (win && !win.isDestroyed()) win.webContents.send(SIM_CHANNEL.event, event)
+}, {
+  // 通信ログは設定が ON のときだけファイルに出力する
+  logDir: () => (settings.get().log.enabled ? logDir() : null),
 })
 
 ipcMain.handle(SIM_CHANNEL.start, (_, config) => sim.start(config))

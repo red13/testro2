@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
 import { commLog, clearLog, type LogEntry } from '../state/commLog'
+import { simulation } from '../state/simulation'
 import { toHex } from '../shared/payload'
 
 /** 1行に表示する最大バイト数。超えた分は省略する */
@@ -34,6 +35,20 @@ const rest = (bytes: Uint8Array) => Math.max(0, bytes.length - MAX_SHOWN_BYTES)
 const ascii = (bytes: Uint8Array) =>
   Array.from(bytes, b => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : '.')).join('')
 
+/** 記録中のログファイル名（パスの最後の部分） */
+const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+const openError = ref('')
+const openLogDir = async () => {
+  openError.value = ''
+  try {
+    await window.settings.openLogDir()
+  } catch (err) {
+    openError.value = 'ログフォルダを開けませんでした: ' +
+      (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+  }
+}
+
 const KIND_LABEL: Record<LogEntry['kind'], string> = {
   sent: 'SEND',
   received: 'RECV',
@@ -47,6 +62,9 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
     <div class="log-header">
       <span class="title">Communication Log</span>
       <span class="count">{{ commLog.entries.length }} 件</span>
+      <span v-if="openError" class="open-error">{{ openError }}</span>
+      <span v-else-if="simulation.logFile" class="recording" :title="simulation.logFile">● 記録中: {{ fileName(simulation.logFile) }}</span>
+      <button type="button" class="btn" title="通信ログファイルの保存先を開く" @click="openLogDir">ログフォルダを開く</button>
       <button type="button" class="btn" :disabled="commLog.entries.length === 0" @click="clearLog">Clear</button>
     </div>
 
@@ -102,6 +120,17 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
 .count {
   flex: 1;
   color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.recording {
+  color: #f87171;
+  font-size: 0.8rem;
+  font-family: ui-monospace, monospace;
+}
+
+.open-error {
+  color: #ef4444;
   font-size: 0.8rem;
 }
 

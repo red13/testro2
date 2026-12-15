@@ -9,6 +9,7 @@ import settingsIcon from './assets/icons/icon_settings.png'
 import archIcon from './assets/icons/icon_architecture.png'
 import appLogo from './assets/app_logo.png'
 import SystemArchitecture from './components/SystemArchitecture.vue'
+import SettingsView from './components/SettingsView.vue'
 
 const activeMenu = ref('play')
 
@@ -48,7 +49,7 @@ const menuItems = [
       </div>
     </div>
 
-    <div class="dashboard-card" v-if="activeMenu !== 'architecture'">
+    <div class="dashboard-card" v-if="activeMenu !== 'architecture' && activeMenu !== 'settings'">
       <h2 style="font-size: 1.2rem; font-weight: 500; margin-bottom: 16px; color: var(--text-main);">
         <span v-if="activeMenu === 'play'">Ready to execute Test Suite</span>
         <span v-else-if="activeMenu === 'success'">Passed Tests Overview</span>
@@ -70,5 +71,7 @@ const menuItems = [
 
     <!-- Graphical Editor -->
     <SystemArchitecture v-if="activeMenu === 'architecture'" />
+
+    <SettingsView v-if="activeMenu === 'settings'" />
   </div>
 </template>

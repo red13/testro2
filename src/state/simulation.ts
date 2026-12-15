@@ -7,6 +7,8 @@ const state = reactive({
   status: 'stopped' as SimStatus,
   /** ノードID → 実際に待ち受けているポート */
   ports: {} as Record<string, number>,
+  /** 実行中の通信ログのファイルパス（出力しない設定なら null） */
+  logFile: null as string | null,
   /** コネクションID → 状態 */
   links: {} as Record<string, LinkState>,
   /** コネクションID → エラー理由 */
@@ -71,8 +73,9 @@ export const startSimulation = async (nodes: DeviceNode[], connections: Connecti
     // Vue のリアクティブな値（Proxy）は contextBridge を通るときにコピーできず
     // "An object could not be cloned" になるため、プレーンなオブジェクトにしてから渡す
     const config = JSON.parse(JSON.stringify({ nodes, connections }))
-    const { ports } = await sim.start(config)
+    const { ports, logFile } = await sim.start(config)
     state.ports = ports
+    state.logFile = logFile
     state.status = 'running'
   } catch (err) {
     state.error = `開始できませんでした: ${message(err)}`
@@ -92,6 +95,7 @@ export const stopSimulation = async () => {
     state.error = `停止中にエラーが発生しました: ${message(err)}`
   } finally {
     state.ports = {}
+    state.logFile = null
     state.links = {}
     state.linkErrors = {}
     state.status = 'stopped'

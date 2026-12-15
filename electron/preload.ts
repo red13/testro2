@@ -1,6 +1,6 @@
 import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
-import type { SimApi, SimEvent } from '../src/shared/model'
-import { SIM_CHANNEL } from './sim/channels'
+import type { SettingsApi, SimApi, SimEvent } from '../src/shared/model'
+import { SIM_CHANNEL, SETTINGS_CHANNEL } from './sim/channels'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
 const sim: SimApi = {
@@ -19,3 +19,13 @@ const sim: SimApi = {
 }
 
 contextBridge.exposeInMainWorld('sim', sim)
+
+// --------- アプリの設定 ---------
+const settings: SettingsApi = {
+  get: () => ipcRenderer.invoke(SETTINGS_CHANNEL.get),
+  update: patch => ipcRenderer.invoke(SETTINGS_CHANNEL.update, patch),
+  chooseLogDir: () => ipcRenderer.invoke(SETTINGS_CHANNEL.chooseLogDir),
+  openLogDir: () => ipcRenderer.invoke(SETTINGS_CHANNEL.openLogDir),
+}
+
+contextBridge.exposeInMainWorld('settings', settings)
