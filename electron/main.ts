@@ -1,5 +1,4 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, type OpenDialogOptions } from 'electron'
-import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -7,7 +6,6 @@ import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 
-const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // The built directory structure
