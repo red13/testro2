@@ -80,12 +80,16 @@ export type SimConfig = {
 /** 送信データ。テキスト（UTF-8）か HEX（例: '01 02 FF'）のどちらか */
 export type SendData = { text: string } | { hex: string }
 
-/** main プロセスから通知されるイベント。at は発生時刻（ms） */
-export type SimEvent =
+/**
+ * main プロセスから通知されるイベント。at は発生した実際の時刻（ms）。
+ * 仮想時間で実行したときは vt に仮想時間（ms）が入る
+ */
+export type SimEvent = (
   | { type: 'sent'; at: number; connectionId: string; from: string; to: string; bytes: Uint8Array }
   | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
   | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
   | { type: 'error'; at: number; nodeId?: string; message: string }
+) & { vt?: number }
 
 /** preload が window.sim として公開する API */
 export type SimApi = {
