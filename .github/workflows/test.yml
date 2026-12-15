@@ -1,0 +1,37 @@
+# テストと型チェック
+#
+# develop / main への Pull Request と、develop への push で実行する
+name: Test
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # 無限ループなどで止まらなくなった場合に備えて、長くても 15 分で打ち切る
+    timeout-minutes: 15
+    env:
+      # テストに Electron 本体は不要なので、ダウンロードを省いて速くする
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check
+        run: npx vue-tsc --noEmit
+
+      - name: Test
+        run: npm test
