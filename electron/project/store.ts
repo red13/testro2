@@ -1,0 +1,235 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import {
+  type Architecture,
+  type Connection,
+  type DeviceNode,
+  type NodeColor,
+  type ProjectSnapshot,
+  createDefaultArchitecture,
+} from '../../src/shared/model'
+
+/** プロジェクトファイルの形式のバージョン。形式を変えたら上げる */
+export const PROJECT_FILE_VERSION = 1
+
+/** プロジェクトファイルの拡張子 */
+export const PROJECT_FILE_EXTENSION = '.testro.json'
+
+const COLORS: readonly NodeColor[] = ['primary', 'secondary', 'accent']
+
+export type ValidationResult =
+  | { ok: true; architecture: Architecture }
+  | { ok: false; errors: string[] }
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/**
+ * 構成を検証し、決まった項目だけを持つ新しいオブジェクトにして返す（余分な項目は捨てる）。
+ * 画面からの更新とファイルの読み込みの両方で使う
+ */
+export const validateArchitecture = (data: unknown): ValidationResult => {
+  const errors: string[] = []
+  if (!isObject(data)) return { ok: false, errors: ['構成がオブジェクトではありません'] }
+  if (!Array.isArray(data.nodes)) errors.push('nodes が配列ではありません')
+  if (!Array.isArray(data.connections)) errors.push('connections が配列ではありません')
+  if (errors.length > 0) return { ok: false, errors }
+
+  const nodes: DeviceNode[] = []
+  const nodeIds = new Set<string>()
+  ;(data.nodes as unknown[]).forEach((n, i) => {
+    const at = `nodes[${i}]`
+    if (!isObject(n)) {
+      errors.push(`${at} がオブジェクトではありません`)
+      return
+    }
+    const device = isObject(n.device) ? n.device : null
+    const before = errors.length
+    if (!isNonEmptyString(n.id)) errors.push(`${at}.id がありません`)
+    else if (nodeIds.has(n.id)) errors.push(`${at}.id「${n.id}」が重複しています`)
+    if (!isNonEmptyString(n.name)) errors.push(`${at}.name がありません`)
+    if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) errors.push(`${at} の位置（x, y）が数値ではありません`)
+    if (!COLORS.includes(n.color as NodeColor)) errors.push(`${at}.color は ${COLORS.join(' / ')} のいずれかです`)
+    if (!device) {
+      errors.push(`${at}.device がありません`)
+    } else {
+      if (typeof device.kind !== 'string') errors.push(`${at}.device.kind が文字列ではありません`)
+      if (!isNonEmptyString(device.host)) errors.push(`${at}.device.host がありません`)
+      if (!Number.isInteger(device.port) || (device.port as number) < 0 || (device.port as number) > 65535) {
+        errors.push(`${at}.device.port は 0〜65535 の整数です`)
+      }
+    }
+    if (errors.length > before || !device) return
+
+    nodeIds.add(n.id as string)
+    nodes.push({
+      id: n.id as string,
+      name: n.name as string,
+      x: n.x as number,
+      y: n.y as number,
+      color: n.color as NodeColor,
+      device: { kind: device.kind as string, host: device.host as string, port: device.port as number },
+    })
+  })
+
+  const connections: Connection[] = []
+  const connectionIds = new Set<string>()
+  const routes = new Set<string>()
+  ;(data.connections as unknown[]).forEach((c, i) => {
+    const at = `connections[${i}]`
+    if (!isObject(c)) {
+      errors.push(`${at} がオブジェクトではありません`)
+      return
+    }
+    const before = errors.length
+    if (!isNonEmptyString(c.id)) errors.push(`${at}.id がありません`)
+    else if (connectionIds.has(c.id)) errors.push(`${at}.id「${c.id}」が重複しています`)
+    if (!isNonEmptyString(c.from) || !nodeIds.has(c.from)) errors.push(`${at}.from が存在しないノードを指しています`)
+    if (!isNonEmptyString(c.to) || !nodeIds.has(c.to)) errors.push(`${at}.to が存在しないノードを指しています`)
+    if (c.from === c.to) errors.push(`${at} が自分自身に接続しています`)
+    else if (routes.has(`${c.from}\n${c.to}`)) errors.push(`${at} と同じ向きのコネクションがすでにあります`)
+    if (c.transport !== 'tcp') errors.push(`${at}.transport は tcp です`)
+    if (errors.length > before) return
+
+    connectionIds.add(c.id as string)
+    routes.add(`${c.from}\n${c.to}`)
+    connections.push({ id: c.id as string, from: c.from as string, to: c.to as string, transport: 'tcp' })
+  })
+
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, architecture: { nodes, connections } }
+}
+
+/** 検証エラーを1つのメッセージにする（多いときは先頭の数件だけ） */
+const errorMessage = (title: string, errors: string[]) => {
+  const shown = errors.slice(0, 5).join(' / ')
+  return `${title}: ${shown}${errors.length > 5 ? ` ほか ${errors.length - 5} 件` : ''}`
+}
+
+/** 構成をプロジェクトファイルの内容（JSON）にする */
+export const serializeProject = (architecture: Architecture): string =>
+  JSON.stringify({ version: PROJECT_FILE_VERSION, ...architecture }, null, 2) + '\n'
+
+/** プロジェクトファイルの内容を読み込む。形式が不正ならエラーを投げる */
+export const parseProjectFile = (text: string): Architecture => {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    throw new Error('プロジェクトファイルを読み込めません: JSON の形式が正しくありません')
+  }
+  if (!isObject(data) || !('version' in data)) {
+    throw new Error('プロジェクトファイルを読み込めません: testro2 のプロジェクトファイルではありません（version がありません）')
+  }
+  if (data.version !== PROJECT_FILE_VERSION) {
+    throw new Error(`プロジェクトファイルを読み込めません: 対応していない形式のバージョンです（${String(data.version)}）`)
+  }
+  const result = validateArchitecture(data)
+  if (!result.ok) throw new Error(errorMessage('プロジェクトファイルを読み込めません', result.errors))
+  return result.architecture
+}
+
+/** ノードの位置（x, y）以外が同じか */
+const onlyLayoutChanged = (a: Architecture, b: Architecture): boolean => {
+  const withoutLayout = (arch: Architecture) =>
+    JSON.stringify({ ...arch, nodes: arch.nodes.map(({ x: _x, y: _y, ...rest }) => rest) })
+  return withoutLayout(a) === withoutLayout(b)
+}
+
+type StoreEvents = {
+  /** 構成または状態（ファイル・未保存・ロック）が変わった */
+  changed: [ProjectSnapshot]
+}
+
+/**
+ * 構成の正本。main プロセスに1つだけ置き、画面・シミュレーション・保存・読み込みが同じ構成を使う。
+ * Electron に依存しないので、単体でテストできる。
+ */
+export class ProjectStore extends EventEmitter<StoreEvents> {
+  private architecture: Architecture
+  private filePath: string | null = null
+  private dirty = false
+  private revision = 0
+  private locked = false
+
+  constructor(initial: Architecture = createDefaultArchitecture()) {
+    super()
+    const result = validateArchitecture(initial)
+    if (!result.ok) throw new Error(errorMessage('初期の構成が不正です', result.errors))
+    this.architecture = result.architecture
+  }
+
+  /** 現在の状態のコピー（書き換えても正本には影響しない） */
+  snapshot(): ProjectSnapshot {
+    return structuredClone({
+      architecture: this.architecture,
+      filePath: this.filePath,
+      dirty: this.dirty,
+      revision: this.revision,
+      locked: this.locked,
+    })
+  }
+
+  /** 現在の構成のコピー */
+  getArchitecture(): Architecture {
+    return structuredClone(this.architecture)
+  }
+
+  /**
+   * 構成全体を置き換える。検証エラーのときは変更せずにエラーを投げる。
+   * 実行中（ロック中）は、ノードの位置（x, y）だけの変更に限って受け付ける（位置はシミュレーションに影響しないため）
+   */
+  update(data: unknown): ProjectSnapshot {
+    const result = validateArchitecture(data)
+    if (!result.ok) throw new Error(errorMessage('構成が不正です', result.errors))
+    // 内容が同じなら何もしない（未保存にもしない）
+    if (JSON.stringify(result.architecture) === JSON.stringify(this.architecture)) return this.snapshot()
+    if (this.locked && !onlyLayoutChanged(this.architecture, result.architecture)) this.assertUnlocked()
+
+    this.architecture = result.architecture
+    this.dirty = true
+    this.revision++
+    return this.notify()
+  }
+
+  /** シミュレーション実行中は構成の変更（更新・読み込み）を受け付けない */
+  setLocked(locked: boolean): void {
+    if (this.locked === locked) return
+    this.locked = locked
+    this.notify()
+  }
+
+  /** 指定したファイルに保存し、そのファイルを現在のファイルにする */
+  saveTo(filePath: string): ProjectSnapshot {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    // 書き込み途中で失敗しても元のファイルが壊れないよう、一時ファイルに書いてから置き換える
+    const temp = `${filePath}.tmp`
+    fs.writeFileSync(temp, serializeProject(this.architecture))
+    fs.renameSync(temp, filePath)
+    this.filePath = filePath
+    this.dirty = false
+    return this.notify()
+  }
+
+  /** ファイルを読み込む。読めない・不正な内容なら、現在の構成を変えずにエラーを投げる */
+  openFrom(filePath: string): ProjectSnapshot {
+    this.assertUnlocked()
+    const architecture = parseProjectFile(fs.readFileSync(filePath, 'utf8'))
+    this.architecture = architecture
+    this.filePath = filePath
+    this.dirty = false
+    this.revision++
+    return this.notify()
+  }
+
+  private assertUnlocked() {
+    if (this.locked) throw new Error('シミュレーション実行中は構成を変更できません（Stop してください）')
+  }
+
+  private notify(): ProjectSnapshot {
+    const snapshot = this.snapshot()
+    this.emit('changed', snapshot)
+    return this.snapshot()
+  }
+}

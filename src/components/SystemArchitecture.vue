@@ -7,7 +7,15 @@ import {
   createDeviceNode,
   createConnection,
 } from '../shared/model'
-import { nodes, connections } from '../state/architecture'
+import {
+  nodes,
+  connections,
+  project,
+  commitArchitecture,
+  saveProject,
+  saveProjectAs,
+  openProject,
+} from '../state/architecture'
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import NodeEditDialog from './NodeEditDialog.vue'
 import SendDataPanel from './SendDataPanel.vue'
@@ -23,7 +31,7 @@ const toggleSimulation = () => {
     // 接続待ちの状態などは開始前に解除しておく
     connectingFrom.value = null
     editingNodeId.value = null
-    void startSimulation(nodes.value, connections.value)
+    void startSimulation()
   } else if (simulation.status === 'running') {
     void stopSimulation()
   }
@@ -86,9 +94,16 @@ const saveNodeEdit = (edit: NodeEdit) => {
   if (target) {
     target.name = edit.name
     target.device = edit.device
+    void commitArchitecture()
   }
   editingNodeId.value = null
 }
+
+// ツールバーに出すファイル名（未保存の変更があれば * を付ける）
+const fileLabel = computed(() => {
+  const name = project.filePath ? project.filePath.split(/[\\/]/).pop() : '無題'
+  return `${project.dirty ? '* ' : ''}${name}`
+})
 
 const hideContextMenu = () => {
   contextMenu.value.visible = false
@@ -109,9 +124,11 @@ const handleMenuAction = (action: string) => {
       const id = contextMenu.value.targetId
       nodes.value = nodes.value.filter(n => n.id !== id)
       connections.value = connections.value.filter(c => c.from !== id && c.to !== id)
+      void commitArchitecture()
     } else if (contextMenu.value.type === 'connection' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
       connections.value = connections.value.filter(c => c.id !== id)
+      void commitArchitecture()
     }
   } else if (action === 'edit' && contextMenu.value.type === 'node') {
     editingNodeId.value = contextMenu.value.targetId
@@ -128,15 +145,17 @@ const addNode = () => {
 
   nodes.value.push(createDeviceNode({
     name: 'New Node',
-    x: 100 + Math.random() * 200,
-    y: 100 + Math.random() * 200,
+    x: Math.round(100 + Math.random() * 200),
+    y: Math.round(100 + Math.random() * 200),
     color,
   }))
+  void commitArchitecture()
 }
 
 const startDrag = (id: string, event: MouseEvent) => {
   if (connectingFrom.value !== null) return // don't drag if we are trying to connect
   draggingNode.value = id
+  dragMoved = false
   const target = nodes.value.find(n => n.id === id)
   if (target) {
     mouseOffset.value = {
@@ -153,6 +172,7 @@ const onNodeClick = (id: string) => {
     const exists = connections.value.some(c => c.from === from && c.to === id)
     if (from !== id && !exists) {
       connections.value.push(createConnection(from, id))
+      void commitArchitecture()
     }
     connectingFrom.value = null
   }
@@ -173,12 +193,18 @@ const onMouseMove = (event: MouseEvent) => {
     if (target) {
       target.x = event.clientX - mouseOffset.value.x
       target.y = event.clientY - mouseOffset.value.y
+      dragMoved = true
     }
   }
 }
 
+// ドラッグ中の位置は画面の中だけで持ち、ドラッグを終えたときに main に送る
+let dragMoved = false
+
 const stopDrag = () => {
+  if (draggingNode.value !== null && dragMoved) void commitArchitecture()
   draggingNode.value = null
+  dragMoved = false
 }
 
 const onGlobalClick = (e: MouseEvent) => {
@@ -265,8 +291,16 @@ const getActiveLine = () => {
 <template>
   <div class="architecture-board">
     <div class="board-toolbar">
-      <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <span v-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
+      <h2 style="font-size: 1.1rem; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
+      <span class="file-label" :title="project.filePath ?? 'まだ保存していません'">{{ fileLabel }}</span>
+      <div class="file-actions">
+        <button class="btn btn-small" :disabled="locked" title="プロジェクトファイルを開く" @click="openProject">Open</button>
+        <button class="btn btn-small" title="プロジェクトを保存" @click="saveProject">Save</button>
+        <button class="btn btn-small" title="名前を付けて保存" @click="saveProjectAs">Save As</button>
+      </div>
+      <span class="toolbar-spacer"></span>
+      <span v-if="project.error" class="sim-error" :title="project.error">{{ project.error }}</span>
+      <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
       <span v-else-if="isRunning" class="sim-status">● Running</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
@@ -405,6 +439,40 @@ const getActiveLine = () => {
 
 .btn-primary:hover {
   background: var(--accent-hover);
+}
+
+/* ツールバーの要素は縮めず、長いエラーメッセージの方を省略表示にする */
+.board-toolbar > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.board-toolbar > .sim-error {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.file-label {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.btn-small {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+.toolbar-spacer {
+  flex: 1;
 }
 
 .btn-stop {
