@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import type { AppSettings } from '../shared/model'
+import type { AppSettings, SettingsPatch } from '../shared/model'
 
 const settings = ref<AppSettings | null>(null)
 const defaultLogDir = ref('')
+const defaultGccPath = ref('')
 const error = ref('')
 
 const api = () => (typeof window !== 'undefined' ? window.settings : undefined)
@@ -15,6 +16,10 @@ const message = (err: unknown) =>
 const effectiveLogDir = computed(() => settings.value?.log.dir || defaultLogDir.value)
 const isDefaultDir = computed(() => !settings.value?.log.dir)
 
+/** 実際に使われる gcc（未設定なら既定の MSYS2 UCRT64 の gcc） */
+const effectiveGcc = computed(() => settings.value?.library.gccPath || defaultGccPath.value)
+const isDefaultGcc = computed(() => !settings.value?.library.gccPath)
+
 onMounted(async () => {
   const s = api()
   if (!s) {
@@ -25,17 +30,20 @@ onMounted(async () => {
     const result = await s.get()
     settings.value = result.settings
     defaultLogDir.value = result.defaultLogDir
+    defaultGccPath.value = result.defaultGccPath
   } catch (err) {
     error.value = `設定を読み込めませんでした: ${message(err)}`
   }
 })
 
-const update = async (log: Partial<AppSettings['log']>) => {
+const update = async (log: Partial<AppSettings['log']>) => save({ log })
+
+const save = async (patch: SettingsPatch) => {
   const s = api()
   if (!s) return
   error.value = ''
   try {
-    settings.value = await s.update({ log })
+    settings.value = await s.update(patch)
   } catch (err) {
     error.value = `設定を保存できませんでした: ${message(err)}`
   }
@@ -47,6 +55,17 @@ const chooseDir = async () => {
   try {
     const dir = await s.chooseLogDir()
     if (dir) await update({ dir })
+  } catch (err) {
+    error.value = message(err)
+  }
+}
+
+const chooseGcc = async () => {
+  const s = api()
+  if (!s) return
+  try {
+    const gcc = await s.chooseGcc()
+    if (gcc) await save({ library: { gccPath: gcc } })
   } catch (err) {
     error.value = message(err)
   }
@@ -88,6 +107,22 @@ const openDir = async () => {
         <button type="button" class="btn" @click="chooseDir">変更…</button>
         <button type="button" class="btn" :disabled="isDefaultDir" @click="update({ dir: '' })">既定に戻す</button>
         <button type="button" class="btn" @click="openDir">フォルダを開く</button>
+      </div>
+    </section>
+
+    <section v-if="settings" class="section">
+      <h3>ライブラリ</h3>
+      <p class="hint">テスト対象のデバイスに紐付けたライブラリ（.a / .so）は、Start のたびにこの gcc で testro2 のデバイスホストとリンクして動かします。MSYS2 の UCRT64 環境の gcc（ucrt64\bin\gcc.exe）を指定してください。</p>
+
+      <div class="row">
+        <span class="label">gcc</span>
+        <span class="path" :title="effectiveGcc">{{ effectiveGcc }}</span>
+        <span v-if="isDefaultGcc" class="badge">既定</span>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn" @click="chooseGcc">変更…</button>
+        <button type="button" class="btn" :disabled="isDefaultGcc" @click="save({ library: { gccPath: '' } })">既定に戻す</button>
       </div>
     </section>
   </div>

@@ -55,7 +55,10 @@ export class LogWriter {
       at: localIso(startedAt),
       type: 'start',
       ...(this.virtualTime ? { clock: 'virtual' } : {}),
-      nodes: config.nodes.map(n => ({ id: n.id, name: n.name, role: n.role, kind: n.device.kind, host: n.device.host, port: n.device.port })),
+      nodes: config.nodes.map(n => ({
+        id: n.id, name: n.name, role: n.role, kind: n.device.kind, host: n.device.host, port: n.device.port,
+        ...(n.device.library ? { library: n.device.library.path } : {}),
+      })),
       connections: config.connections.map(c => ({ id: c.id, from: this.name(c.from), to: this.name(c.to) })),
     })
   }
@@ -83,6 +86,9 @@ export class LogWriter {
       }
       case 'error':
         this.line({ ...time, type: 'error', ...(e.nodeId ? { node: this.name(e.nodeId) } : {}), message: e.message })
+        break
+      case 'output':
+        this.line({ ...time, type: 'output', node: this.name(e.nodeId), text: e.text })
         break
     }
   }

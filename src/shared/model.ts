@@ -11,6 +11,16 @@ export type DeviceInfo = {
   host: string
   /** 待ち受けポート。0 は自動割り当て */
   port: number
+  /**
+   * 紐付けるライブラリ（MSYS2 UCRT64 の gcc でビルドした .a / .so）。テスト対象のノードで使う。
+   * Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かす
+   */
+  library?: LibraryRef
+}
+
+export type LibraryRef = {
+  /** ライブラリのファイルのパス */
+  path: string
 }
 
 /** 仮想デバイスを表すノード */
@@ -86,6 +96,7 @@ export const createDeviceNode = (
     kind: params.device?.kind ?? 'Device',
     host: params.device?.host ?? DEFAULT_HOST,
     port: params.device?.port ?? 0,
+    ...(params.device?.library ? { library: { path: params.device.library.path } } : {}),
   },
 })
 
@@ -135,6 +146,8 @@ export type SimEvent = (
   | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
   | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
   | { type: 'error'; at: number; nodeId?: string; message: string }
+  /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
+  | { type: 'output'; at: number; nodeId: string; text: string }
 ) & { vt?: number }
 
 /**
@@ -172,18 +185,27 @@ export type AppSettings = {
     /** 保存先フォルダ。空文字なら既定（アプリのデータフォルダ/logs） */
     dir: string
   }
+  library: {
+    /** ライブラリのリンクに使う gcc（MSYS2 UCRT64）の場所。空文字なら既定 */
+    gccPath: string
+  }
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   log: { enabled: true, dir: '' },
+  library: { gccPath: '' },
 }
+
+export type SettingsPatch = { log?: Partial<AppSettings['log']>; library?: Partial<AppSettings['library']> }
 
 /** preload が window.settings として公開する API */
 export type SettingsApi = {
-  /** 設定と、既定の通信ログ保存先を返す */
-  get(): Promise<{ settings: AppSettings; defaultLogDir: string }>
+  /** 設定と、既定の通信ログ保存先・既定の gcc の場所を返す */
+  get(): Promise<{ settings: AppSettings; defaultLogDir: string; defaultGccPath: string }>
   /** 設定を更新し、更新後の設定を返す */
-  update(patch: { log?: Partial<AppSettings['log']> }): Promise<AppSettings>
+  update(patch: SettingsPatch): Promise<AppSettings>
+  /** gcc を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  chooseGcc(): Promise<string | null>
   /** フォルダ選択ダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
   chooseLogDir(): Promise<string | null>
   /** 通信ログの保存先フォルダを OS のファイルマネージャで開く */
@@ -220,4 +242,6 @@ export type ProjectApi = {
   open(): Promise<ProjectFileResult>
   /** main で構成や状態が変わったら呼ばれる。戻り値で購読解除 */
   onChanged(callback: (snapshot: ProjectSnapshot) => void): () => void
+  /** ライブラリ（.a / .so）を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  chooseLibrary(current?: string): Promise<string | null>
 }

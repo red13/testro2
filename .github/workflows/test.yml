@@ -35,3 +35,31 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # デバイスホスト（ユーザーのライブラリをリンクして動かす部分）を、実際の配布先と同じ
+  # Windows + MSYS2（UCRT64）の gcc で動かして確かめる
+  host-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Test device host (MSYS2 UCRT64)
+        run: npx vitest run electron/host
+        env:
+          TESTRO2_TEST_GCC: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe

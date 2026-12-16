@@ -1,8 +1,12 @@
+import os from 'node:os'
+import path from 'node:path'
 import type { SendData, SimConfig, SimEvent, SimMode, SimStartResult } from '../../src/shared/model'
 import { toBytes } from '../../src/shared/payload'
 import { SimManager } from './manager'
 import { VirtualRunner } from './virtualRunner'
 import { LogWriter } from './logWriter'
+import { libraryTargets, startLibraryNodes, type LibraryNodes, type LibraryOptions } from '../host/libraryNodes'
+import { defaultGccPath } from '../host/build'
 
 const isArray = (v: unknown): v is unknown[] => Array.isArray(v)
 
@@ -10,6 +14,8 @@ export type SimHandlerOptions = {
   /** 通信ログの保存先フォルダ。null を返したらファイルに出力しない */
   logDir?: () => string | null
   manager?: SimManager
+  /** ライブラリのリンクに使う gcc と、実行ファイルを置くフォルダ */
+  library?: () => LibraryOptions
 }
 
 /**
@@ -35,6 +41,10 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
   const now = () => Date.now()
   /** 実行中のしかた（停止中は null） */
   let mode: SimMode | null = null
+  /** ライブラリを動かしているデバイスホスト（仮想時間のときだけ） */
+  let libraries: LibraryNodes | null = null
+  const libraryOptions = (): LibraryOptions =>
+    options.library?.() ?? { gcc: defaultGccPath(), buildDir: path.join(os.tmpdir(), 'testro2-host') }
   /** 実行中の通信ログファイル（出力しない設定のときは null） */
   let log: LogWriter | null = null
 
@@ -53,7 +63,11 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
     const current = mode
     mode = null
     if (current === 'virtual') {
-      closeLog(await runner.stop())
+      const vt = await runner.stop()
+      // デバイスホストは正常終了させる（gcov のカバレッジ出力のため）
+      await libraries?.stop()
+      libraries = null
+      closeLog(vt)
     } else {
       await manager.stop()
       closeLog()
@@ -90,9 +104,24 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       const dir = options.logDir?.() ?? null
       if (dir) log = new LogWriter(dir, config, Date.now(), { virtualTime: nextMode === 'virtual' })
 
+      if (nextMode === 'tcp' && libraryTargets(config).length > 0) {
+        log?.close()
+        log = null
+        throw new Error('ライブラリを紐付けた構成は、内部キュー方式でだけ動かせます。コネクションを内部キューにしてください')
+      }
+
       if (nextMode === 'virtual') {
+        try {
+          // ライブラリを紐付けたノードは、デバイスホストをビルドして起動する（Start のたび）
+          libraries = await startLibraryNodes(config, libraryOptions(), (nodeId, text) =>
+            emit({ type: 'output', at: now(), vt: runner.now, nodeId, text }))
+        } catch (err) {
+          log?.error(`開始できませんでした: ${(err as Error).message}`)
+          closeLog()
+          throw err
+        }
         mode = 'virtual'
-        await runner.start(config)
+        await runner.start(config, libraries.behaviors)
         return { mode, ports: {}, logFile: log?.filePath ?? null }
       }
 
