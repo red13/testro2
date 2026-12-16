@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { createSimHandlers, type SimHandlers } from './handlers'
+import { createSimHandlers, decideMode, type SimHandlers } from './handlers'
 import { toHex } from '../../src/shared/payload'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
 
@@ -20,11 +20,11 @@ const waitFor = async (check: () => boolean, timeoutMs = 3000) => {
 const readLines = (file: string) =>
   fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
 
-/** 2台構成。preload と同じく JSON 経由のプレーンなオブジェクトにして渡す */
+/** 2台構成（TCP）。preload と同じく JSON 経由のプレーンなオブジェクトにして渡す */
 const twoDevices = () => {
   const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0, color: 'primary' })
   const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0, color: 'accent', device: { kind: 'ECU' } })
-  const c1 = createConnection(d1.id, d2.id)
+  const c1 = createConnection(d1.id, d2.id, 'tcp')
   const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [d1, d2], connections: [c1] }))
   return { config, c1 }
 }
@@ -137,5 +137,100 @@ describe('createSimHandlers', () => {
       expect(lines.map(l => l.type)).toEqual(['start', 'error', 'stop'])
       expect(lines[1].message).toMatch(/開始できませんでした/)
     })
+  })
+})
+
+describe('内部キュー方式（仮想時間）', () => {
+  let dir: string
+  let events: SimEvent[]
+  let sim: SimHandlers
+
+  /** 2台構成（内部キュー） */
+  const queueDevices = () => {
+    const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0, color: 'primary' })
+    const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0, color: 'accent' })
+    const c1 = createConnection(d1.id, d2.id)
+    const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [d1, d2], connections: [c1] }))
+    return { config, c1 }
+  }
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-vlogs-'))
+    events = []
+    sim = createSimHandlers(e => events.push(structuredClone(e)), { logDir: () => dir })
+  })
+
+  afterEach(async () => {
+    await sim.stop()
+  })
+
+  it('新しいコネクションは内部キュー方式になる', () => {
+    expect(queueDevices().c1.transport).toBe('queue')
+  })
+
+  it('実行のしかたはコネクションの方式で決まり、混在はエラー', () => {
+    const { config } = queueDevices()
+    expect(decideMode(config)).toBe('virtual')
+    expect(decideMode({ nodes: config.nodes, connections: [] })).toBe('virtual')
+    expect(decideMode({ nodes: config.nodes, connections: config.connections.map(c => ({ ...c, transport: 'tcp' as const })) })).toBe('tcp')
+    const mixed = { nodes: config.nodes, connections: [config.connections[0], { ...config.connections[0], id: 'c2', from: config.connections[0].to, to: config.connections[0].from, transport: 'tcp' as const }] }
+    expect(() => decideMode(mixed)).toThrow(/同時に使えません/)
+  })
+
+  it('ポートを開かずに開始し、コネクションはすぐ open になる。送ったデータは同じ仮想時間のうちに届く', async () => {
+    const { config, c1 } = queueDevices()
+    const result = await sim.start(config)
+
+    expect(result.mode).toBe('virtual')
+    expect(result.ports).toEqual({})
+    expect(sim.mode).toBe('virtual')
+    expect(events.filter(e => e.type === 'linkState').map(e => (e as { state: string }).state)).toEqual(['open'])
+
+    await sim.send(c1.id, { text: 'hello' })
+    await sim.send(c1.id, { hex: '01 02 FF' })
+
+    // 送信と同時に（待たずに）受信まで処理される。TCP と違い、1回の送信が1回の受信として届く
+    const data = events.filter(e => e.type === 'sent' || e.type === 'received')
+      .map(e => `${e.type} ${toHex((e as { bytes: Uint8Array }).bytes)}`)
+    expect(data).toEqual(['sent 68 65 6C 6C 6F', 'received 68 65 6C 6C 6F', 'sent 01 02 FF', 'received 01 02 FF'])
+    const received = events.find(e => e.type === 'received')!
+    expect(received.vt).toBeGreaterThan(-1)
+    expect((received as { from: string }).from).toBe(config.nodes[0].id)
+  })
+
+  it('仮想時間は実時間に合わせて進む', async () => {
+    const { config } = queueDevices()
+    await sim.start(config)
+    await new Promise(r => setTimeout(r, 150))
+    expect(sim.runner.now).toBeGreaterThan(80)
+  })
+
+  it('通信ログは TCP と同じ形式で、時刻が仮想時間（vt）で記録される', async () => {
+    const { config, c1 } = queueDevices()
+    const { logFile } = await sim.start(config)
+    await sim.send(c1.id, { text: 'Hello' })
+    await sim.stop()
+
+    const lines = readLines(logFile!)
+    expect(lines.map(l => l.type)).toEqual(['start', 'linkState', 'sent', 'received', 'linkState', 'stop'])
+    expect(lines[0].clock).toBe('virtual')
+    expect(lines[2]).toMatchObject({ type: 'sent', from: 'Device1', to: 'Device2', connectionId: c1.id, size: 5, hex: '48 65 6C 6C 6F' })
+    expect(lines.slice(1).every(l => typeof l.vt === 'number' && !('at' in l))).toBe(true)
+    expect(lines[4].state).toBe('closed')
+  })
+
+  it('混在した構成では開始せず、エラーにする', async () => {
+    const { config } = queueDevices()
+    config.connections.push({ id: 'tcp1', from: config.nodes[1].id, to: config.nodes[0].id, transport: 'tcp' })
+    await expect(sim.start(config)).rejects.toThrow(/同時に使えません/)
+    expect(sim.mode).toBeNull()
+  })
+
+  it('存在しないコネクションへの送信・停止後の送信はエラー', async () => {
+    const { config, c1 } = queueDevices()
+    await sim.start(config)
+    await expect(sim.send('nope', { text: 'x' })).rejects.toThrow(/見つかりません/)
+    await sim.stop()
+    await expect(sim.send(c1.id, { text: 'x' })).rejects.toThrow()
   })
 })

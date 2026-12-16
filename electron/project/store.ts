@@ -7,6 +7,8 @@ import {
   type DeviceNode,
   type NodeColor,
   type ProjectSnapshot,
+  type Transport,
+  TRANSPORTS,
   createDefaultArchitecture,
 } from '../../src/shared/model'
 
@@ -90,12 +92,12 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (!isNonEmptyString(c.to) || !nodeIds.has(c.to)) errors.push(`${at}.to が存在しないノードを指しています`)
     if (c.from === c.to) errors.push(`${at} が自分自身に接続しています`)
     else if (routes.has(`${c.from}\n${c.to}`)) errors.push(`${at} と同じ向きのコネクションがすでにあります`)
-    if (c.transport !== 'tcp') errors.push(`${at}.transport は tcp です`)
+    if (!TRANSPORTS.includes(c.transport as Transport)) errors.push(`${at}.transport は ${TRANSPORTS.join(' / ')} のいずれかです`)
     if (errors.length > before) return
 
     connectionIds.add(c.id as string)
     routes.add(`${c.from}\n${c.to}`)
-    connections.push({ id: c.id as string, from: c.from as string, to: c.to as string, transport: 'tcp' })
+    connections.push({ id: c.id as string, from: c.from as string, to: c.to as string, transport: c.transport as Transport })
   })
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, architecture: { nodes, connections } }

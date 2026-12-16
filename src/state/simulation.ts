@@ -1,5 +1,5 @@
 import { reactive, readonly } from 'vue'
-import type { LinkState, SendData, SimEvent } from '../shared/model'
+import type { LinkState, SendData, SimEvent, SimMode } from '../shared/model'
 import { whenSynced } from './architecture'
 
 export type SimStatus = 'stopped' | 'starting' | 'running' | 'stopping'
@@ -10,6 +10,8 @@ const state = reactive({
   ports: {} as Record<string, number>,
   /** 実行中の通信ログのファイルパス（出力しない設定なら null） */
   logFile: null as string | null,
+  /** 実行のしかた（停止中は null）。内部キューなら virtual（仮想時間）、TCP なら tcp */
+  mode: null as SimMode | null,
   /** コネクションID → 状態 */
   links: {} as Record<string, LinkState>,
   /** コネクションID → エラー理由 */
@@ -74,7 +76,8 @@ export const startSimulation = async () => {
   try {
     // 画面で直前に行った変更が main に届いてから開始する
     await whenSynced()
-    const { ports, logFile } = await sim.start()
+    const { mode, ports, logFile } = await sim.start()
+    state.mode = mode
     state.ports = ports
     state.logFile = logFile
     state.status = 'running'
@@ -97,6 +100,7 @@ export const stopSimulation = async () => {
   } finally {
     state.ports = {}
     state.logFile = null
+    state.mode = null
     state.links = {}
     state.linkErrors = {}
     state.status = 'stopped'

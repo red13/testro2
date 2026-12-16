@@ -56,6 +56,13 @@ describe('validateArchitecture', () => {
     expect(firstError({ nodes, connections: [{ ...conn('c', 'a', 'b'), transport: 'udp' }] })).toMatch(/transport/)
   })
 
+  it('方式は内部キュー（queue）と TCP（tcp）のどちらも使える', () => {
+    const nodes = [node('a', 'A'), node('b', 'B')]
+    const result = validateArchitecture({ nodes, connections: [{ ...conn('c1', 'a', 'b'), transport: 'queue' }, conn('c2', 'b', 'a')] })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.architecture.connections.map(c => c.transport)).toEqual(['queue', 'tcp'])
+  })
+
   it('逆向きのコネクションは別のものとして作れる', () => {
     expect(validateArchitecture({ nodes: [node('a', 'A'), node('b', 'B')], connections: [conn('c1', 'a', 'b'), conn('c2', 'b', 'a')] }).ok).toBe(true)
   })
