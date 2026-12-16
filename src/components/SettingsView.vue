@@ -112,7 +112,7 @@ const openDir = async () => {
 
     <section v-if="settings" class="section">
       <h3>ライブラリ</h3>
-      <p class="hint">テスト対象のデバイスに紐付けたライブラリ（.a / .so）は、Start のたびにこの gcc で testro2 のデバイスホストとリンクして動かします。MSYS2 の UCRT64 環境の gcc（ucrt64\bin\gcc.exe）を指定してください。</p>
+      <p class="hint">テスト対象のデバイスに紐付けたライブラリ（.a / .dll）は、Start のたびにこの gcc で testro2 のデバイスホストとリンクして動かします。MSYS2 の UCRT64 環境の gcc（ucrt64\bin\gcc.exe）を指定してください。</p>
 
       <div class="row">
         <span class="label">gcc</span>

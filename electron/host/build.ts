@@ -20,7 +20,7 @@ export type BuildOptions = {
   id: string
   /** 表示用のノード名（エラーメッセージに使う） */
   nodeName: string
-  /** ユーザーのライブラリ（.a / .so / .dll） */
+  /** ユーザーのライブラリ（.a / .dll） */
   libraryPath: string
 }
 
@@ -45,7 +45,7 @@ const run = (file: string, args: string[], env: NodeJS.ProcessEnv) =>
 
 /**
  * gcc の bin フォルダとライブラリのフォルダを PATH の先頭に足した環境変数を作る。
- * gcc が内部で使う道具や、.so（DLL）・gcc の実行時の DLL を見つけられるようにするため
+ * gcc が内部で使う道具や、ユーザーの DLL・gcc の実行時の DLL を見つけられるようにするため
  */
 export const envWithPath = (dirs: string[], base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
   const env = { ...base }
@@ -87,7 +87,7 @@ export const buildDeviceHost = async (options: BuildOptions): Promise<string> =>
     path.resolve(libraryPath),
     `-I${srcDir}`,
   ]
-  // Windows 以外では、実行時に .so を見つけられるよう場所を埋め込む（Windows は起動時の PATH で探す）
+  // Windows 以外では、実行時に共有ライブラリを見つけられるよう場所を埋め込む（Windows は起動時の PATH で探す）
   if (isSharedLibrary(libraryPath) && process.platform !== 'win32') args.push(`-Wl,-rpath,${libDir}`)
 
   try {

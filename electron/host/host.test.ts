@@ -9,7 +9,7 @@ import { DeviceHost } from './deviceHost'
 import { createSimHandlers } from '../sim/handlers'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
 
-// デバイスホスト（#21）。実際に gcc でユーザーのライブラリ（.a / .so）とリンクして動かす。
+// デバイスホスト（#21）。実際に gcc でユーザーのライブラリ（.a / .dll）とリンクして動かす。
 // gcc は環境変数 TESTRO2_TEST_GCC（Windows の CI では MSYS2 UCRT64 の gcc）、なければ既定の gcc を使う。
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -21,9 +21,9 @@ const ar = path.isAbsolute(gcc) ? path.join(path.dirname(gcc), `ar${exe}`) : 'ar
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-host-test-'))
 const buildDir = path.join(work, 'build')
 
-/** テスト用のライブラリを .a / .so としてビルドする（1回だけ） */
+/** テスト用のライブラリを .a / .dll としてビルドする（1回だけ） */
 const libs = new Map<string, string>()
-const library = (name: 'echo' | 'counter' | 'misbehave' | 'no_entry', kind: 'a' | 'so'): string => {
+const library = (name: 'echo' | 'counter' | 'misbehave' | 'no_entry', kind: 'a' | 'dll'): string => {
   const key = `${name}.${kind}`
   const cached = libs.get(key)
   if (cached) return cached
@@ -62,7 +62,7 @@ const suite = hasGcc ? describe : describe.skip
 if (!hasGcc) console.warn(`gcc（${gcc}）が見つからないため、デバイスホストのテストを飛ばします`)
 
 suite('デバイスホスト', () => {
-  for (const kind of ['a', 'so'] as const) {
+  for (const kind of ['a', 'dll'] as const) {
     it(`.${kind} をリンクして起動し、on_receive の応答を受け取れる。QUIT で正常終了する`, async () => {
       const host = await startHost(library('echo', kind))
       const result = await host.receive('Ext', bytes('hello'))
@@ -175,7 +175,7 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
     })
 
   it('外部から送ったデータにライブラリが応答し、送信元へ返る。ログにも記録される', async () => {
-    const { config: cfg, c } = config(library('echo', 'so'))
+    const { config: cfg, c } = config(library('echo', 'dll'))
     const names = Object.fromEntries(cfg.nodes.map(n => [n.id, n.name]))
     const { sim, events } = newSim()
 
@@ -217,7 +217,7 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
   })
 
   it('ビルドに失敗したら開始しない', async () => {
-    const { config: cfg } = config(path.join(work, 'missing.so'))
+    const { config: cfg } = config(path.join(work, 'missing.dll'))
     const { sim } = newSim()
     await expect(sim.start(cfg)).rejects.toThrow(/「Echo」のライブラリが見つかりません/)
     expect(sim.mode).toBeNull()

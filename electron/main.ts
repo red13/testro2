@@ -169,10 +169,10 @@ ipcMain.handle(PROJECT_CHANNEL.open, async () => {
 })
 ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
   const options: OpenDialogOptions = {
-    title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .so）',
+    title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）',
     defaultPath: typeof current === 'string' && current ? current : app.getPath('documents'),
     filters: [
-      { name: 'ライブラリ (*.a, *.so, *.dll)', extensions: ['a', 'so', 'dll'] },
+      { name: 'ライブラリ (*.a, *.dll)', extensions: ['a', 'dll'] },
       { name: 'すべてのファイル', extensions: ['*'] },
     ],
     properties: ['openFile'],

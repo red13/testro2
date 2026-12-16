@@ -12,7 +12,7 @@ export type DeviceInfo = {
   /** 待ち受けポート。0 は自動割り当て */
   port: number
   /**
-   * 紐付けるライブラリ（MSYS2 UCRT64 の gcc でビルドした .a / .so）。テスト対象のノードで使う。
+   * 紐付けるライブラリ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）。テスト対象のノードで使う。
    * Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かす
    */
   library?: LibraryRef
@@ -26,7 +26,7 @@ export type LibraryRef = {
 /** 仮想デバイスを表すノード */
 /**
  * ノードの役割。
- * - target: テスト対象。ユーザーのコード（.so）を載せる。シナリオからは直接操作・観測しない
+ * - target: テスト対象。ユーザーのコード（.a / .dll）を載せる。シナリオからは直接操作・観測しない
  * - external: 外部。シナリオから操作（send）・観測（expect）する、システムの境界の外側のデバイス
  */
 export type NodeRole = 'target' | 'external'
@@ -242,6 +242,6 @@ export type ProjectApi = {
   open(): Promise<ProjectFileResult>
   /** main で構成や状態が変わったら呼ばれる。戻り値で購読解除 */
   onChanged(callback: (snapshot: ProjectSnapshot) => void): () => void
-  /** ライブラリ（.a / .so）を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  /** ライブラリ（.a / .dll）を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
   chooseLibrary(current?: string): Promise<string | null>
 }

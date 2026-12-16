@@ -14,7 +14,7 @@ const role = ref<NodeRole>(props.node.role)
 const library = ref(props.node.device.library?.path ?? '')
 const libraryError = ref('')
 
-// ライブラリ（.a / .so）をファイル選択ダイアログで選ぶ
+// ライブラリ（.a / .dll）をファイル選択ダイアログで選ぶ
 const chooseLibrary = async () => {
   libraryError.value = ''
   const p = typeof window !== 'undefined' ? window.project : undefined
@@ -78,11 +78,11 @@ const save = () => {
         </label>
       </div>
       <p class="role-hint">
-        {{ role === 'target' ? 'ユーザーのコード（ライブラリ .a / .so）を載せるデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
+        {{ role === 'target' ? 'ユーザーのコード（ライブラリ .a / .dll）を載せるデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
       </p>
       <div v-if="role === 'target'" class="library-row">
         <span>ライブラリ</span>
-        <input v-model="library" placeholder="MSYS2（UCRT64）の gcc でビルドした .a / .so" :title="library" />
+        <input v-model="library" placeholder="MSYS2（UCRT64）の gcc でビルドした .a / .dll" :title="library" />
         <button type="button" class="btn btn-small" @click="chooseLibrary">選択…</button>
         <button v-if="library" type="button" class="btn btn-small" title="ライブラリを外す" @click="library = ''">×</button>
       </div>

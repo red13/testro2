@@ -13,7 +13,7 @@
   - ノード同士の接続（コネクション）の追加・削除
   - 構成をプロジェクトファイル（`*.testro.json`）に保存・読み込み
 - **ユーザーのコードを動かす**
-  - テスト対象のノードに、MSYS2（UCRT64）の gcc でビルドした **ライブラリ（`.a` / `.so`）** を紐付けると、データを受信したときにライブラリの `on_receive` が呼ばれ、その応答が送信元へ返る
+  - テスト対象のノードに、MSYS2（UCRT64）の gcc でビルドした **ライブラリ（`.a` / `.dll`）** を紐付けると、データを受信したときにライブラリの `on_receive` が呼ばれ、その応答が送信元へ返る
   - Start のたびに、testro2 のデバイスホストとライブラリを gcc でリンクして実行ファイルを作り、ノードごとに別プロセスで動かす（同じライブラリを複数のノードで使っても、変数はノードごとに独立）
   - ライブラリの `printf` などの出力は通信ログに記録される。ライブラリがクラッシュしても testro2 は止まらない
 - **通信の模擬**
@@ -73,7 +73,7 @@ npm run build
    // 戻り値: >0 = resp に書いた応答のバイト数（送信元へ返す） / 0 = 応答なし / <0 = エラー
    int on_receive(const char *from, const uint8_t *data, size_t len, uint8_t *resp, size_t resp_cap);
    ```
-2. MSYS2 の UCRT64 環境の gcc で `.a` または `.so` にビルドする（[`samples/echo`](samples/echo) を参照）
+2. MSYS2 の UCRT64 環境の gcc で `.a` または `.dll` にビルドする（[`samples/echo`](samples/echo) を参照）
 3. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」でファイルを選ぶ
 4. gcc が既定の場所（`C:\msys64\ucrt64\bin\gcc.exe`）にない場合は、**Settings** の「ライブラリ」で指定する
 5. コネクションを内部キューにして Start する（ライブラリは内部キュー方式でだけ動く）
