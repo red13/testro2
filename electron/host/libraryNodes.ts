@@ -116,7 +116,7 @@ export const startLibraryNodes = async (
     for (const [i, node] of targets.entries()) {
       const exe = (builds[i] as PromiseFulfilledResult<string>).value
       const libDir = node.device.library!.path.replace(/[\\/][^\\/]*$/, '')
-      // .so（DLL）と gcc の実行時の DLL を見つけられるよう、PATH にそれぞれの場所を足して起動する
+      // ユーザーの DLL と gcc の実行時の DLL を見つけられるよう、PATH にそれぞれの場所を足して起動する
       const host = await DeviceHost.start(exe, { env: envWithPath([libDir, ...gccBinDir(options.gcc)]) }).catch(err => {
         throw new Error(`「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
       })
