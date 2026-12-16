@@ -136,6 +136,15 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
     return this.runUntil(this.current + duration, options)
   }
 
+  /**
+   * ノード from から to へ、外部（画面やシナリオ）の操作としてデータを送る。
+   * 現在の時刻のイベントとして予約され、次の runUntil で処理される
+   */
+  inject(from: string, to: string, bytes: Uint8Array): void {
+    if (!this.started) this.start()
+    this.send(from, to, bytes)
+  }
+
   /** 各ノードの start を、仮想時間 0 のイベントとして構成のノード順に予約する */
   private start() {
     this.started = true

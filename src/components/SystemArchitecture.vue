@@ -4,6 +4,8 @@ import {
   type NodeColor,
   type NodeEdit,
   type LinkState,
+  type Transport,
+  TRANSPORT_LABEL,
   createDeviceNode,
   createConnection,
 } from '../shared/model'
@@ -25,6 +27,13 @@ import { commLog } from '../state/commLog'
 // 実行中（開始・停止の処理中も含む）は構成を変更できない
 const locked = computed(() => simulation.status !== 'stopped')
 const isRunning = computed(() => simulation.status === 'running')
+const modeLabel = computed(() => (simulation.mode === 'virtual' ? '仮想時間' : 'TCP'))
+
+// 右クリックしたコネクションの方式（停止中のメニューで、いまの方式に印を付ける）
+const contextTransport = computed(() =>
+  contextMenu.value.type === 'connection'
+    ? connections.value.find(c => c.id === contextMenu.value.targetId)?.transport ?? null
+    : null)
 
 const toggleSimulation = () => {
   if (simulation.status === 'stopped') {
@@ -119,7 +128,14 @@ const handleMenuAction = (action: string) => {
     hideContextMenu()
     return
   }
-  if (action === 'delete') {
+  if (action.startsWith('transport:') && contextMenu.value.type === 'connection') {
+    const transport = action.slice('transport:'.length) as Transport
+    const target = connections.value.find(c => c.id === contextMenu.value.targetId)
+    if (target && target.transport !== transport) {
+      target.transport = transport
+      void commitArchitecture()
+    }
+  } else if (action === 'delete') {
     if (contextMenu.value.type === 'node' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
       nodes.value = nodes.value.filter(n => n.id !== id)
@@ -264,11 +280,13 @@ const getComputedLines = () => {
         x2: n2.x + 80, y2: n2.y + 30,
         color: state ? LINK_COLORS[state] : 'var(--accent)',
         animated: state === null || state === 'open',
+        // 内部キューは実線、TCP は点線
+        dash: conn.transport === 'tcp' ? '6 4' : undefined,
         // 送信した直後は線を強調表示する
         flashing: !!commLog.flashing[conn.id],
-        title: state
+        title: `[${TRANSPORT_LABEL[conn.transport]}] ` + (state
           ? `${n1.name} → ${n2.name}: ${state}${simulation.linkErrors[conn.id] ? `（${simulation.linkErrors[conn.id]}）` : ''}`
-          : `${n1.name} → ${n2.name}`,
+          : `${n1.name} → ${n2.name}`),
       })
     }
   }
@@ -301,7 +319,7 @@ const getActiveLine = () => {
       <span class="toolbar-spacer"></span>
       <span v-if="project.error" class="sim-error" :title="project.error">{{ project.error }}</span>
       <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
-      <span v-else-if="isRunning" class="sim-status">● Running</span>
+      <span v-else-if="isRunning" class="sim-status">● Running（{{ modeLabel }}）</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
               :class="isRunning ? 'btn-stop' : 'btn-primary'"
@@ -322,7 +340,7 @@ const getActiveLine = () => {
       <svg class="connections" width="100%" height="100%">
         <line v-for="line in getComputedLines()" :key="line.id"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
-              :stroke="line.color" stroke-width="3" stroke-dasharray="6 4"
+              :stroke="line.color" stroke-width="3" :stroke-dasharray="line.dash"
               class="link-line"
               :class="{ 'animated-line': line.animated, flashing: line.flashing }"
               style="pointer-events: auto; cursor: pointer;"
@@ -382,6 +400,14 @@ const getActiveLine = () => {
       </template>
 
       <template v-else-if="contextMenu.type === 'connection'">
+        <div class="menu-label">方式</div>
+        <div class="menu-item" @click="handleMenuAction('transport:queue')">
+          <span class="menu-check">{{ contextTransport === 'queue' ? '✓' : '' }}</span>内部キュー（仮想時間）
+        </div>
+        <div class="menu-item" @click="handleMenuAction('transport:tcp')">
+          <span class="menu-check">{{ contextTransport === 'tcp' ? '✓' : '' }}</span>TCP（外部接続用）
+        </div>
+        <div class="menu-divider"></div>
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
       </template>
     </div>
@@ -697,6 +723,18 @@ line.link-line:hover {
   height: 1px;
   background: var(--border-color);
   margin: 6px 0;
+}
+
+.menu-label {
+  padding: 6px 16px 2px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.menu-check {
+  display: inline-block;
+  width: 16px;
+  color: var(--accent);
 }
 
 .menu-disabled {

@@ -27,8 +27,19 @@ export type DeviceNode = {
 /** 編集ダイアログで変更できる項目 */
 export type NodeEdit = Pick<DeviceNode, 'name' | 'device'>
 
-/** 通信方式。まずは TCP のみ */
-export type Transport = 'tcp'
+/**
+ * 通信方式。
+ * - queue: 内部キュー（標準）。testro2 のプロセス内で受け渡し、仮想時間で動く。毎回同じ順序・同じ結果になる
+ * - tcp: 実際の TCP ソケット。外部のプロセスや実機とつなぐ場合に使う（実時間で動く）
+ */
+export type Transport = 'queue' | 'tcp'
+
+export const TRANSPORTS: readonly Transport[] = ['queue', 'tcp']
+
+export const TRANSPORT_LABEL: Record<Transport, string> = {
+  queue: '内部キュー',
+  tcp: 'TCP',
+}
 
 /** 送信側ノードから受信側ノードへの接続 */
 export type Connection = {
@@ -59,11 +70,11 @@ export const createDeviceNode = (
   },
 })
 
-export const createConnection = (from: string, to: string): Connection => ({
+export const createConnection = (from: string, to: string, transport: Transport = 'queue'): Connection => ({
   id: createId(),
   from,
   to,
-  transport: 'tcp',
+  transport,
 })
 
 // ---- シミュレーション（main プロセス）とのやりとり ----
@@ -107,13 +118,26 @@ export type SimEvent = (
   | { type: 'error'; at: number; nodeId?: string; message: string }
 ) & { vt?: number }
 
+/**
+ * シミュレーションの実行のしかた。コネクションの方式で決まる
+ * - virtual: すべて内部キュー。仮想時間のエンジンで動かす
+ * - tcp: すべて TCP。実時間で、各ノードが実際にポートを開く
+ */
+export type SimMode = 'virtual' | 'tcp'
+
+export type SimStartResult = {
+  mode: SimMode
+  ports: Record<string, number>
+  logFile: string | null
+}
+
 /** preload が window.sim として公開する API */
 export type SimApi = {
   /**
-   * main が持つ現在の構成で開始し、ノードID → 実ポート の対応と、
+   * main が持つ現在の構成で開始し、実行のしかた（mode）、ノードID → 実ポート の対応（TCP のときだけ）、
    * 通信ログのファイルパス（出力しない設定なら null）を返す
    */
-  start(): Promise<{ ports: Record<string, number>; logFile: string | null }>
+  start(): Promise<SimStartResult>
   stop(): Promise<void>
   send(connectionId: string, data: SendData): Promise<void>
   /** イベントを購読する。戻り値の関数で購読解除 */

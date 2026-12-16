@@ -1,6 +1,7 @@
-import type { SendData, SimConfig, SimEvent } from '../../src/shared/model'
+import type { SendData, SimConfig, SimEvent, SimMode, SimStartResult } from '../../src/shared/model'
 import { toBytes } from '../../src/shared/payload'
 import { SimManager } from './manager'
+import { VirtualRunner } from './virtualRunner'
 import { LogWriter } from './logWriter'
 
 const isArray = (v: unknown): v is unknown[] => Array.isArray(v)
@@ -12,13 +13,28 @@ export type SimHandlerOptions = {
 }
 
 /**
+ * コネクションの方式から実行のしかたを決める。
+ * 内部キューと TCP の混在は、仮想時間と実時間の両立のしかたが決まるまで（#44）扱わない
+ */
+export const decideMode = (config: SimConfig): SimMode => {
+  const transports = new Set(config.connections.map(c => c.transport))
+  if (transports.size > 1) {
+    throw new Error('内部キューと TCP のコネクションは同時に使えません。どちらかの方式にそろえてください')
+  }
+  return transports.has('tcp') ? 'tcp' : 'virtual'
+}
+
+/**
  * IPC から呼ばれる処理と、イベント通知をまとめる。
  * Electron に依存しないので、単体でテストできる。
  * @param notify renderer へイベントを送る関数
  */
 export const createSimHandlers = (notify: (event: SimEvent) => void, options: SimHandlerOptions = {}) => {
   const manager = options.manager ?? new SimManager()
+  const runner = new VirtualRunner()
   const now = () => Date.now()
+  /** 実行中のしかた（停止中は null） */
+  let mode: SimMode | null = null
   /** 実行中の通信ログファイル（出力しない設定のときは null） */
   let log: LogWriter | null = null
 
@@ -27,10 +43,25 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
     notify(e)
   }
 
-  const closeLog = () => {
-    log?.close()
+  const closeLog = (vt?: number) => {
+    log?.close(Date.now(), vt)
     log = null
   }
+
+  /** 実行中のシミュレーションを止める */
+  const stopCurrent = async () => {
+    const current = mode
+    mode = null
+    if (current === 'virtual') {
+      closeLog(runner.stop())
+    } else {
+      await manager.stop()
+      closeLog()
+    }
+  }
+
+  // 仮想時間のイベントは、そのまま通知・記録する
+  runner.on('event', emit)
 
   manager.on('received', e =>
     emit({ type: 'received', at: now(), connectionId: e.connectionId, from: e.from, to: e.to, bytes: new Uint8Array(e.bytes) }))
@@ -41,22 +72,35 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
 
   return {
     manager,
+    runner,
 
-    async start(config: SimConfig): Promise<{ ports: Record<string, number>; logFile: string | null }> {
+    /** 実行中のしかた（停止中は null） */
+    get mode(): SimMode | null {
+      return mode
+    },
+
+    async start(config: SimConfig): Promise<SimStartResult> {
       if (!config || !isArray(config.nodes) || !isArray(config.connections)) {
         throw new Error('構成が不正です（nodes と connections が必要）')
       }
       // 前回のシミュレーションを止めてからログを開く（前回分の停止イベントが混ざらないように）
-      await manager.stop()
-      closeLog()
+      await stopCurrent()
+      const nextMode = decideMode(config)
 
       const dir = options.logDir?.() ?? null
-      if (dir) log = new LogWriter(dir, config)
+      if (dir) log = new LogWriter(dir, config, Date.now(), { virtualTime: nextMode === 'virtual' })
+
+      if (nextMode === 'virtual') {
+        mode = 'virtual'
+        runner.start(config)
+        return { mode, ports: {}, logFile: log?.filePath ?? null }
+      }
 
       try {
         const ports = await manager.start(config.nodes, config.connections)
+        mode = 'tcp'
         log?.listening(ports)
-        return { ports, logFile: log?.filePath ?? null }
+        return { mode, ports, logFile: log?.filePath ?? null }
       } catch (err) {
         log?.error(`開始できませんでした: ${(err as Error).message}`)
         closeLog()
@@ -65,15 +109,16 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
     },
 
     async stop(): Promise<void> {
-      try {
-        await manager.stop()
-      } finally {
-        closeLog()
-      }
+      await stopCurrent()
     },
 
     async send(connectionId: string, data: SendData): Promise<void> {
       const bytes = toBytes(data)
+      if (mode === 'virtual') {
+        // 送信・受信のイベントはエンジンが出す
+        runner.send(connectionId, bytes)
+        return
+      }
       const link = manager.getLink(connectionId)
       await manager.send(connectionId, Buffer.from(bytes))
       if (link) {
