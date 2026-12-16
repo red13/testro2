@@ -1,5 +1,6 @@
 import { reactive, readonly } from 'vue'
-import type { Connection, DeviceNode, LinkState, SendData, SimEvent } from '../shared/model'
+import type { LinkState, SendData, SimEvent, SimMode } from '../shared/model'
+import { whenSynced } from './architecture'
 
 export type SimStatus = 'stopped' | 'starting' | 'running' | 'stopping'
 
@@ -9,6 +10,8 @@ const state = reactive({
   ports: {} as Record<string, number>,
   /** 実行中の通信ログのファイルパス（出力しない設定なら null） */
   logFile: null as string | null,
+  /** 実行のしかた（停止中は null）。内部キューなら virtual（仮想時間）、TCP なら tcp */
+  mode: null as SimMode | null,
   /** コネクションID → 状態 */
   links: {} as Record<string, LinkState>,
   /** コネクションID → エラー理由 */
@@ -55,7 +58,8 @@ const message = (err: unknown) =>
   // ipcRenderer.invoke の失敗は "Error invoking remote method 'sim:start': Error: ..." の形になるので本文だけにする
   (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-export const startSimulation = async (nodes: DeviceNode[], connections: Connection[]) => {
+/** main が持つ現在の構成でシミュレーションを開始する */
+export const startSimulation = async () => {
   const sim = api()
   if (!sim) {
     state.error = 'シミュレーションは Electron アプリとして起動したときだけ使えます'
@@ -70,10 +74,10 @@ export const startSimulation = async (nodes: DeviceNode[], connections: Connecti
   state.links = {}
   state.linkErrors = {}
   try {
-    // Vue のリアクティブな値（Proxy）は contextBridge を通るときにコピーできず
-    // "An object could not be cloned" になるため、プレーンなオブジェクトにしてから渡す
-    const config = JSON.parse(JSON.stringify({ nodes, connections }))
-    const { ports, logFile } = await sim.start(config)
+    // 画面で直前に行った変更が main に届いてから開始する
+    await whenSynced()
+    const { mode, ports, logFile } = await sim.start()
+    state.mode = mode
     state.ports = ports
     state.logFile = logFile
     state.status = 'running'
@@ -96,6 +100,7 @@ export const stopSimulation = async () => {
   } finally {
     state.ports = {}
     state.logFile = null
+    state.mode = null
     state.links = {}
     state.linkErrors = {}
     state.status = 'stopped'

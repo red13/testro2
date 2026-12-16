@@ -20,6 +20,14 @@ const fileStamp = (ms: number): string => {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
+export type LogWriterOptions = {
+  /**
+   * 仮想時間で実行する場合は true。各行の時刻を実際の時刻（at）ではなく仮想時間（vt、ms）で記録する。
+   * 同じ構成・同じシナリオなら、1行目（実行した日時）以外は毎回同じ内容になる
+   */
+  virtualTime?: boolean
+}
+
 /**
  * シミュレーション1回分（Start〜Stop）の通信ログを JSON Lines で書き出す。
  * アプリが途中で終了してもそれまでの記録が残るよう、1行ずつ同期で書き込む。
@@ -31,8 +39,10 @@ export class LogWriter {
   /** コネクションID → [送信元ID, 送信先ID] */
   private readonly ends = new Map<string, [string, string]>()
   readonly filePath: string
+  private readonly virtualTime: boolean
 
-  constructor(dir: string, config: SimConfig, startedAt = Date.now()) {
+  constructor(dir: string, config: SimConfig, startedAt = Date.now(), options: LogWriterOptions = {}) {
+    this.virtualTime = options.virtualTime ?? false
     fs.mkdirSync(dir, { recursive: true })
     this.filePath = this.uniquePath(dir, fileStamp(startedAt))
     this.fd = fs.openSync(this.filePath, 'a')
@@ -40,11 +50,15 @@ export class LogWriter {
     for (const n of config.nodes) this.names.set(n.id, n.name)
     for (const c of config.connections) this.ends.set(c.id, [c.from, c.to])
 
-    // 1行目: 構成
+    // 1行目: 構成。実行した日時は仮想時間でも実際の時刻で残す
     this.line({
       at: localIso(startedAt),
       type: 'start',
-      nodes: config.nodes.map(n => ({ id: n.id, name: n.name, kind: n.device.kind, host: n.device.host, port: n.device.port })),
+      ...(this.virtualTime ? { clock: 'virtual' } : {}),
+      nodes: config.nodes.map(n => ({
+        id: n.id, name: n.name, role: n.role, kind: n.device.kind, host: n.device.host, port: n.device.port,
+        ...(n.device.library ? { library: n.device.library.path } : {}),
+      })),
       connections: config.connections.map(c => ({ id: c.id, from: this.name(c.from), to: this.name(c.to) })),
     })
   }
@@ -57,21 +71,24 @@ export class LogWriter {
   }
 
   event(e: SimEvent) {
-    const at = localIso(e.at)
+    const time = this.time(e.at, e.vt)
     switch (e.type) {
       case 'sent':
       case 'received':
-        this.line({ at, type: e.type, from: e.from === null ? null : this.name(e.from), to: this.name(e.to),
+        this.line({ ...time, type: e.type, from: e.from === null ? null : this.name(e.from), to: this.name(e.to),
           connectionId: e.connectionId, size: e.bytes.length, hex: toHex(e.bytes) })
         break
       case 'linkState': {
         const [from, to] = this.ends.get(e.connectionId) ?? ['', '']
-        this.line({ at, type: 'linkState', connectionId: e.connectionId, from: this.name(from), to: this.name(to),
+        this.line({ ...time, type: 'linkState', connectionId: e.connectionId, from: this.name(from), to: this.name(to),
           state: e.state, ...(e.error ? { error: e.error } : {}) })
         break
       }
       case 'error':
-        this.line({ at, type: 'error', ...(e.nodeId ? { node: this.name(e.nodeId) } : {}), message: e.message })
+        this.line({ ...time, type: 'error', ...(e.nodeId ? { node: this.name(e.nodeId) } : {}), message: e.message })
+        break
+      case 'output':
+        this.line({ ...time, type: 'output', node: this.name(e.nodeId), text: e.text })
         break
     }
   }
@@ -81,11 +98,17 @@ export class LogWriter {
     this.line({ at: localIso(at), type: 'error', message })
   }
 
-  close(at = Date.now()) {
+  /** 最終行（stop）を書いて閉じる。仮想時間で実行した場合は vt に終了時の仮想時間を渡す */
+  close(at = Date.now(), vt?: number) {
     if (this.fd === null) return
-    this.line({ at: localIso(at), type: 'stop' })
+    this.line({ ...this.time(at, vt), type: 'stop' })
     fs.closeSync(this.fd)
     this.fd = null
+  }
+
+  /** 行の時刻。仮想時間の実行では vt（ms）、そうでなければ実際の時刻 at */
+  private time(at: number, vt: number | undefined): { at: string } | { vt: number } {
+    return this.virtualTime && vt !== undefined ? { vt } : { at: localIso(at) }
   }
 
   private name(id: string): string {

@@ -1,10 +1,13 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, type OpenDialogOptions } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, type OpenDialogOptions, type FileFilter } from 'electron'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
-import { SIM_CHANNEL, SETTINGS_CHANNEL } from './sim/channels'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
+import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
+import { defaultGccPath } from './host/build'
+import type { ProjectSnapshot } from '../src/shared/model'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -36,6 +39,30 @@ function createWindow() {
     },
   })
 
+  // ウィンドウのタイトルは main で管理する（index.html の <title> で上書きさせない）
+  win.on('page-title-updated', e => e.preventDefault())
+  updateTitle(project.snapshot())
+
+  // 未保存の変更があれば、閉じる前に確認する
+  let allowClose = false
+  let confirming = false
+  win.on('close', e => {
+    if (allowClose || !project.snapshot().dirty) return
+    e.preventDefault()
+    if (confirming) return
+    confirming = true
+    void confirmDiscard()
+      .then(ok => {
+        if (ok) {
+          allowClose = true
+          win?.close()
+        }
+      })
+      .finally(() => {
+        confirming = false
+      })
+  })
+
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
   } else {
@@ -62,17 +89,123 @@ app.on('activate', () => {
   }
 })
 
-// ---- デバイス間通信シミュレーション ----
+// ---- プロジェクト（構成の正本と、保存・読み込み） ----
+const project = new ProjectStore()
+
+const PROJECT_FILTERS: FileFilter[] = [
+  { name: `testro2 プロジェクト (*${PROJECT_FILE_EXTENSION})`, extensions: ['json'] },
+  { name: 'すべてのファイル', extensions: ['*'] },
+]
+
+const projectName = (s: ProjectSnapshot) => (s.filePath ? path.basename(s.filePath) : '無題')
+
+function updateTitle(s: ProjectSnapshot) {
+  if (win && !win.isDestroyed()) win.setTitle(`${s.dirty ? '* ' : ''}${projectName(s)} - testro2`)
+}
+
+// 構成や状態が変わったら、タイトルを更新して画面に知らせる
+project.on('changed', s => {
+  updateTitle(s)
+  if (win && !win.isDestroyed()) win.webContents.send(PROJECT_CHANNEL.changed, s)
+})
+
+/** 保存する。ファイルが決まっていない（または saveAs）ならダイアログで選ぶ。保存したら true */
+async function saveProject(chooseFile: boolean): Promise<boolean> {
+  const current = project.snapshot().filePath
+  let file = current
+  if (chooseFile || !file) {
+    const options = {
+      title: 'プロジェクトを保存',
+      defaultPath: current ?? path.join(app.getPath('documents'), `project${PROJECT_FILE_EXTENSION}`),
+      filters: PROJECT_FILTERS,
+    }
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return false
+    file = result.filePath
+    if (!file.toLowerCase().endsWith('.json')) file += PROJECT_FILE_EXTENSION
+  }
+  project.saveTo(file)
+  return true
+}
+
+/** 未保存の変更があれば、保存するか確認する。続けてよければ true（保存した・保存しないを選んだ） */
+async function confirmDiscard(): Promise<boolean> {
+  const s = project.snapshot()
+  if (!s.dirty) return true
+  const options = {
+    type: 'question' as const,
+    buttons: ['保存する', '保存しない', 'キャンセル'],
+    defaultId: 0,
+    cancelId: 2,
+    message: '変更を保存しますか？',
+    detail: `「${projectName(s)}」への変更は保存されていません。`,
+  }
+  const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+  if (response === 0) return saveProject(false)
+  return response === 1
+}
+
+ipcMain.handle(PROJECT_CHANNEL.get, () => project.snapshot())
+ipcMain.handle(PROJECT_CHANNEL.update, (_, architecture) => project.update(architecture))
+ipcMain.handle(PROJECT_CHANNEL.save, async () => ({ canceled: !(await saveProject(false)), snapshot: project.snapshot() }))
+ipcMain.handle(PROJECT_CHANNEL.saveAs, async () => ({ canceled: !(await saveProject(true)), snapshot: project.snapshot() }))
+ipcMain.handle(PROJECT_CHANNEL.open, async () => {
+  if (project.snapshot().locked) throw new Error('シミュレーション実行中は開けません（Stop してください）')
+  if (!(await confirmDiscard())) return { canceled: true, snapshot: project.snapshot() }
+
+  const current = project.snapshot().filePath
+  const options: OpenDialogOptions = {
+    title: 'プロジェクトを開く',
+    defaultPath: current ? path.dirname(current) : app.getPath('documents'),
+    filters: PROJECT_FILTERS,
+    properties: ['openFile'],
+  }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  const file = result.filePaths[0]
+  if (result.canceled || !file) return { canceled: true, snapshot: project.snapshot() }
+
+  // 読めない・不正なファイルならエラーを返す（現在の構成は変わらない）
+  return { canceled: false, snapshot: project.openFrom(file) }
+})
+ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
+  const options: OpenDialogOptions = {
+    title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）',
+    defaultPath: typeof current === 'string' && current ? current : app.getPath('documents'),
+    filters: [
+      { name: 'ライブラリ (*.a, *.dll)', extensions: ['a', 'dll'] },
+      { name: 'すべてのファイル', extensions: ['*'] },
+    ],
+    properties: ['openFile'],
+  }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+
 // ---- 設定 ----
 const settings = createSettingsStore(path.join(app.getPath('userData'), 'settings.json'))
 const defaultLogDir = () => path.join(app.getPath('userData'), 'logs')
 /** 通信ログの保存先（設定が空なら既定のフォルダ） */
 const logDir = () => settings.get().log.dir || defaultLogDir()
 
-ipcMain.handle(SETTINGS_CHANNEL.get, () => ({ settings: settings.get(), defaultLogDir: defaultLogDir() }))
+/** ライブラリのリンクに使う gcc（設定が空なら既定の MSYS2 UCRT64 の gcc） */
+const gccPath = () => settings.get().library.gccPath || defaultGccPath()
+
+ipcMain.handle(SETTINGS_CHANNEL.get, () => ({ settings: settings.get(), defaultLogDir: defaultLogDir(), defaultGccPath: defaultGccPath() }))
 ipcMain.handle(SETTINGS_CHANNEL.update, (_, patch) => settings.update(patch))
 ipcMain.handle(SETTINGS_CHANNEL.chooseLogDir, async () => {
   const options: OpenDialogOptions = { title: '通信ログの保存先', defaultPath: logDir(), properties: ['openDirectory', 'createDirectory'] }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+ipcMain.handle(SETTINGS_CHANNEL.chooseGcc, async () => {
+  const options: OpenDialogOptions = {
+    title: 'gcc を選ぶ（MSYS2 UCRT64 の ucrt64\\bin\\gcc.exe）',
+    defaultPath: gccPath(),
+    filters: process.platform === 'win32'
+      ? [{ name: 'gcc (gcc.exe)', extensions: ['exe'] }, { name: 'すべてのファイル', extensions: ['*'] }]
+      : [{ name: 'すべてのファイル', extensions: ['*'] }],
+    properties: ['openFile'],
+  }
   const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   return result.canceled ? null : result.filePaths[0] ?? null
 })
@@ -88,10 +221,28 @@ const sim = createSimHandlers(event => {
 }, {
   // 通信ログは設定が ON のときだけファイルに出力する
   logDir: () => (settings.get().log.enabled ? logDir() : null),
+  // ライブラリはデバイスホストとリンクし、実行ファイルをアプリのデータフォルダに置く
+  library: () => ({ gcc: gccPath(), buildDir: path.join(app.getPath('userData'), 'host-build') }),
 })
 
-ipcMain.handle(SIM_CHANNEL.start, (_, config) => sim.start(config))
-ipcMain.handle(SIM_CHANNEL.stop, () => sim.stop())
+// ---- デバイス間通信シミュレーション ----
+// main が持つ構成で開始する。実行中は構成を変更できないようにロックする
+ipcMain.handle(SIM_CHANNEL.start, async () => {
+  project.setLocked(true)
+  try {
+    return await sim.start(project.getArchitecture())
+  } catch (err) {
+    project.setLocked(false)
+    throw err
+  }
+})
+ipcMain.handle(SIM_CHANNEL.stop, async () => {
+  try {
+    await sim.stop()
+  } finally {
+    project.setLocked(false)
+  }
+})
 ipcMain.handle(SIM_CHANNEL.send, (_, connectionId, data) => sim.send(connectionId, data))
 
 // 終了時に待ち受けポートとソケットを閉じる

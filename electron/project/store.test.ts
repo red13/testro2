@@ -1,0 +1,240 @@
+import { describe, it, expect, beforeEach } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ProjectStore, parseProjectFile, serializeProject, validateArchitecture } from './store'
+import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
+
+const node = (id: string, name: string, x = 0, y = 0) =>
+  ({ id, name, role: 'target' as const, x, y, color: 'primary' as const, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
+const conn = (id: string, from: string, to: string) => ({ id, from, to, transport: 'tcp' as const })
+
+const sample = (): Architecture => ({
+  nodes: [node('a', 'Device1', 100, 50), node('b', 'Device2', 300, 80)],
+  connections: [conn('c1', 'a', 'b')],
+})
+
+/** 検証エラーのメッセージ（1件目） */
+const firstError = (data: unknown) => {
+  const result = validateArchitecture(data)
+  return result.ok ? null : result.errors[0]
+}
+
+describe('validateArchitecture', () => {
+  it('正しい構成は通り、決まった項目だけのオブジェクトになる', () => {
+    const data = { ...sample(), extra: 1 }
+    ;(data.nodes[0] as Record<string, unknown>).unknown = 'x'
+    const result = validateArchitecture(data)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.architecture).toEqual(sample())
+    }
+  })
+
+  it('構成の形が違えばエラー', () => {
+    expect(firstError(null)).toMatch(/オブジェクトではありません/)
+    expect(firstError({ nodes: [] })).toMatch(/connections が配列ではありません/)
+  })
+
+  it('ノードの不正な項目を見つける', () => {
+    const bad = (patch: Record<string, unknown>) => ({ nodes: [{ ...node('a', 'A'), ...patch }], connections: [] })
+    expect(firstError(bad({ id: '' }))).toMatch(/id がありません/)
+    expect(firstError(bad({ name: ' ' }))).toMatch(/name がありません/)
+    expect(firstError(bad({ x: 'left' }))).toMatch(/位置/)
+    expect(firstError(bad({ color: 'red' }))).toMatch(/color/)
+    expect(firstError(bad({ device: undefined }))).toMatch(/device がありません/)
+    expect(firstError(bad({ device: { kind: 'ECU', host: '127.0.0.1', port: 70000 } }))).toMatch(/port は 0〜65535/)
+    expect(firstError({ nodes: [node('a', 'A'), node('a', 'B')], connections: [] })).toMatch(/重複/)
+  })
+
+  it('コネクションの不正を見つける', () => {
+    const nodes = [node('a', 'A'), node('b', 'B')]
+    expect(firstError({ nodes, connections: [conn('c', 'a', 'zzz')] })).toMatch(/存在しないノード/)
+    expect(firstError({ nodes, connections: [conn('c', 'a', 'a')] })).toMatch(/自分自身/)
+    expect(firstError({ nodes, connections: [conn('c1', 'a', 'b'), conn('c2', 'a', 'b')] })).toMatch(/同じ向き/)
+    expect(firstError({ nodes, connections: [conn('c1', 'a', 'b'), conn('c1', 'b', 'a')] })).toMatch(/重複/)
+    expect(firstError({ nodes, connections: [{ ...conn('c', 'a', 'b'), transport: 'udp' }] })).toMatch(/transport/)
+  })
+
+  it('方式は内部キュー（queue）と TCP（tcp）のどちらも使える', () => {
+    const nodes = [node('a', 'A'), node('b', 'B')]
+    const result = validateArchitecture({ nodes, connections: [{ ...conn('c1', 'a', 'b'), transport: 'queue' }, conn('c2', 'b', 'a')] })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.architecture.connections.map(c => c.transport)).toEqual(['queue', 'tcp'])
+  })
+
+  it('逆向きのコネクションは別のものとして作れる', () => {
+    expect(validateArchitecture({ nodes: [node('a', 'A'), node('b', 'B')], connections: [conn('c1', 'a', 'b'), conn('c2', 'b', 'a')] }).ok).toBe(true)
+  })
+})
+
+describe('ノードの役割（テスト対象 / 外部）', () => {
+  it('target / external を受け付け、それ以外はエラー', () => {
+    const result = validateArchitecture({ nodes: [{ ...node('a', 'A'), role: 'external' }, node('b', 'B')], connections: [] })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.architecture.nodes.map(n => n.role)).toEqual(['external', 'target'])
+    expect(firstError({ nodes: [{ ...node('a', 'A'), role: 'tester' }], connections: [] })).toMatch(/role は target \/ external/)
+  })
+
+  it('役割を書いていない古いファイル（#34 より前に保存）は、テスト対象として読み込む', () => {
+    const old = { version: 1, nodes: [{ id: 'a', name: 'A', x: 0, y: 0, color: 'primary', device: { kind: 'ECU', host: '127.0.0.1', port: 0 } }], connections: [] }
+    expect(parseProjectFile(JSON.stringify(old)).nodes[0].role).toBe('target')
+  })
+
+  it('既定の構成では、Test Runner が外部、それ以外がテスト対象', () => {
+    const roles = new ProjectStore().getArchitecture().nodes.map(n => `${n.name}:${n.role}`)
+    expect(roles).toEqual(['Test Runner:external', 'Testee:target', 'Stub:target'])
+  })
+
+  it('役割を設定して保存し、新しいストアで読み込むと元どおり', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-role-'))
+    const file = path.join(dir, 'role.testro.json')
+    const store = new ProjectStore(sample())
+    const edited = sample()
+    edited.nodes[0].role = 'external'
+    store.update(edited)
+    store.saveTo(file)
+
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).nodes.map((n: { role: string }) => n.role)).toEqual(['external', 'target'])
+    expect(new ProjectStore().openFrom(file).architecture.nodes.map(n => n.role)).toEqual(['external', 'target'])
+  })
+})
+
+describe('ライブラリの紐付け', () => {
+  it('device.library.path を保存・読み込みでき、空のパスはエラー', () => {
+    const withLib = { nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: 'C:\\work\\libecu.a' } } }], connections: [] }
+    const result = validateArchitecture(withLib)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(parseProjectFile(serializeProject(result.architecture)).nodes[0].device.library).toEqual({ path: 'C:\\work\\libecu.a' })
+    }
+    expect(firstError({ nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: '' } } }], connections: [] }))
+      .toMatch(/library.path がありません/)
+  })
+
+  it('ライブラリを指定していないノードには library が付かない', () => {
+    const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
+    expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)
+  })
+})
+
+describe('parseProjectFile', () => {
+  it('serializeProject で書いた内容を読み戻せる', () => {
+    const text = serializeProject(sample())
+    expect(JSON.parse(text).version).toBe(1)
+    expect(parseProjectFile(text)).toEqual(sample())
+  })
+
+  it('JSON でない・testro2 の形式でない・バージョン違い・内容が不正なら、理由つきのエラー', () => {
+    expect(() => parseProjectFile('{ broken')).toThrow(/JSON の形式/)
+    expect(() => parseProjectFile('{"name":"other app"}')).toThrow(/version がありません/)
+    expect(() => parseProjectFile('{"version":99,"nodes":[],"connections":[]}')).toThrow(/バージョン/)
+    expect(() => parseProjectFile('{"version":1,"nodes":[],"connections":[{"id":"c","from":"a","to":"b","transport":"tcp"}]}'))
+      .toThrow(/存在しないノード/)
+  })
+})
+
+describe('ProjectStore', () => {
+  let dir: string
+  let store: ProjectStore
+  let changes: ProjectSnapshot[]
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-project-'))
+    store = new ProjectStore(sample())
+    changes = []
+    store.on('changed', s => changes.push(s))
+  })
+
+  it('最初は未保存の変更なし・ファイルなし', () => {
+    expect(store.snapshot()).toMatchObject({ filePath: null, dirty: false, revision: 0, locked: false })
+    expect(new ProjectStore().snapshot().architecture.nodes).toHaveLength(3) // 既定の構成
+  })
+
+  it('更新すると構成が変わり、未保存になって変更が通知される', () => {
+    const next = sample()
+    next.nodes[0].x = 999
+    const snapshot = store.update(next)
+
+    expect(snapshot.architecture.nodes[0].x).toBe(999)
+    expect(snapshot).toMatchObject({ dirty: true, revision: 1 })
+    expect(changes).toHaveLength(1)
+    expect(changes[0].architecture.nodes[0].x).toBe(999)
+  })
+
+  it('内容が同じ更新では、未保存にも通知にもならない', () => {
+    store.update(sample())
+    expect(store.snapshot().dirty).toBe(false)
+    expect(changes).toHaveLength(0)
+  })
+
+  it('不正な構成での更新はエラーになり、構成は変わらない', () => {
+    expect(() => store.update({ nodes: sample().nodes, connections: [conn('c', 'a', 'nobody')] })).toThrow(/構成が不正/)
+    expect(store.getArchitecture()).toEqual(sample())
+    expect(changes).toHaveLength(0)
+  })
+
+  it('戻り値やスナップショットを書き換えても、正本は変わらない', () => {
+    store.snapshot().architecture.nodes[0].name = 'changed'
+    store.getArchitecture().nodes.pop()
+    expect(store.getArchitecture()).toEqual(sample())
+  })
+
+  it('実行中（ロック中）でも、ノードの位置だけの変更は受け付ける', () => {
+    store.setLocked(true)
+    const moved = sample()
+    moved.nodes[0].x = 123
+    moved.nodes[1].y = 456
+    expect(store.update(moved).architecture.nodes.map(n => [n.x, n.y])).toEqual([[123, 50], [300, 456]])
+
+    const renamed = store.getArchitecture()
+    renamed.nodes[0].name = 'Renamed'
+    expect(() => store.update(renamed)).toThrow(/実行中/)
+  })
+
+  it('実行中（ロック中）は更新・読み込みを受け付けないが、保存はできる', () => {
+    const file = path.join(dir, 'locked.testro.json')
+    store.saveTo(file)
+    store.setLocked(true)
+    expect(changes[changes.length - 1].locked).toBe(true)
+
+    expect(() => store.update({ ...sample(), nodes: sample().nodes.slice(0, 1), connections: [] })).toThrow(/実行中/)
+    expect(() => store.openFrom(file)).toThrow(/実行中/)
+    expect(() => store.saveTo(file)).not.toThrow()
+
+    store.setLocked(false)
+    expect(() => store.update({ nodes: sample().nodes.slice(0, 1), connections: [] })).not.toThrow()
+  })
+
+  it('保存 → 新しいストア（アプリ再起動に相当）で読み込むと、構成が元どおりになる', () => {
+    const file = path.join(dir, 'sub', 'project.testro.json')
+    const edited = sample()
+    edited.nodes[1] = { ...edited.nodes[1], x: 420, y: 240, device: { kind: 'Sensor', host: '127.0.0.1', port: 5000 } }
+    store.update(edited)
+
+    const saved = store.saveTo(file)
+    expect(saved).toMatchObject({ filePath: file, dirty: false })
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+
+    const restarted = new ProjectStore()
+    const opened = restarted.openFrom(file)
+    expect(opened.architecture).toEqual(edited)
+    expect(opened).toMatchObject({ filePath: file, dirty: false })
+  })
+
+  it('壊れたファイル・別形式のファイルを読み込むとエラーになり、現在の構成とファイルは変わらない', () => {
+    const good = path.join(dir, 'good.testro.json')
+    store.saveTo(good)
+    const before = store.snapshot()
+
+    const broken = path.join(dir, 'broken.testro.json')
+    fs.writeFileSync(broken, '{ "version": 1, "nodes": [ ')
+    const other = path.join(dir, 'package.json')
+    fs.writeFileSync(other, '{ "name": "something-else" }')
+
+    expect(() => store.openFrom(broken)).toThrow(/JSON の形式/)
+    expect(() => store.openFrom(other)).toThrow(/testro2 のプロジェクトファイルではありません/)
+    expect(() => store.openFrom(path.join(dir, 'missing.testro.json'))).toThrow()
+    expect(store.snapshot()).toEqual(before)
+  })
+})

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import type { DeviceNode, NodeEdit } from '../shared/model'
+import { type DeviceNode, type NodeEdit, type NodeRole, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
 
 const props = defineProps<{ node: DeviceNode }>()
 const emit = defineEmits<{
@@ -10,6 +10,25 @@ const emit = defineEmits<{
 
 // 編集はコピーに対して行い、保存時にだけ反映する
 const name = ref(props.node.name)
+const role = ref<NodeRole>(props.node.role)
+const library = ref(props.node.device.library?.path ?? '')
+const libraryError = ref('')
+
+// ライブラリ（.a / .dll）をファイル選択ダイアログで選ぶ
+const chooseLibrary = async () => {
+  libraryError.value = ''
+  const p = typeof window !== 'undefined' ? window.project : undefined
+  if (!p) {
+    libraryError.value = 'ファイルの選択は Electron アプリとして起動したときだけ使えます'
+    return
+  }
+  try {
+    const chosen = await p.chooseLibrary(library.value || undefined)
+    if (chosen) library.value = chosen
+  } catch (err) {
+    libraryError.value = err instanceof Error ? err.message : String(err)
+  }
+}
 const kind = ref(props.node.device.kind)
 const host = ref(props.node.device.host)
 const port = ref<number | string>(props.node.device.port)
@@ -27,12 +46,16 @@ const errors = computed(() => {
 
 const save = () => {
   if (errors.value.length > 0) return
+  // ライブラリはテスト対象のノードだけに紐付ける
+  const libraryPath = role.value === 'target' ? library.value.trim() : ''
   emit('save', {
     name: name.value.trim(),
+    role: role.value,
     device: {
       kind: kind.value.trim(),
       host: host.value.trim(),
       port: Number(port.value),
+      ...(libraryPath ? { library: { path: libraryPath } } : {}),
     },
   })
 }
@@ -47,6 +70,26 @@ const save = () => {
         <span>名前</span>
         <input v-model="name" autofocus />
       </label>
+      <div class="role-row">
+        <span>役割</span>
+        <label v-for="r in NODE_ROLES" :key="r" class="role-option">
+          <input v-model="role" type="radio" name="role" :value="r" />
+          {{ NODE_ROLE_LABEL[r] }}
+        </label>
+      </div>
+      <p class="role-hint">
+        {{ role === 'target' ? 'ユーザーのコード（ライブラリ .a / .dll）を載せるデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
+      </p>
+      <div v-if="role === 'target'" class="library-row">
+        <span>ライブラリ</span>
+        <input v-model="library" placeholder="MSYS2（UCRT64）の gcc でビルドした .a / .dll" :title="library" />
+        <button type="button" class="btn btn-small" @click="chooseLibrary">選択…</button>
+        <button v-if="library" type="button" class="btn btn-small" title="ライブラリを外す" @click="library = ''">×</button>
+      </div>
+      <p v-if="role === 'target'" class="role-hint">
+        Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かします（関数は testro2.h を参照）
+      </p>
+      <p v-if="libraryError" class="role-hint error-text">{{ libraryError }}</p>
       <label>
         <span>kind</span>
         <input v-model="kind" placeholder="例: ECU, Sensor, Stub" />
@@ -88,7 +131,7 @@ const save = () => {
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 24px;
-  width: 360px;
+  width: 440px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -108,8 +151,71 @@ label {
   gap: 12px;
 }
 
+.role-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.role-row > span {
+  width: 72px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.role-option {
+  gap: 4px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.role-option input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.library-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.library-row > span {
+  width: 72px;
+  white-space: nowrap;
+  flex: none;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.library-row input {
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.btn-small {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  flex: none;
+}
+
+.error-text {
+  color: #ef4444;
+}
+
+.role-hint {
+  margin: -4px 0 0 84px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
 label span {
-  width: 56px;
+  width: 72px;
   color: var(--text-muted);
   font-size: 0.85rem;
 }

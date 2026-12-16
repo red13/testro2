@@ -1,0 +1,67 @@
+# テストと型チェック
+#
+# develop / main への Pull Request と、develop への push で実行する
+name: Test
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # 無限ループなどで止まらなくなった場合に備えて、長くても 15 分で打ち切る
+    timeout-minutes: 15
+    env:
+      # テストに Electron 本体は不要なので、ダウンロードを省いて速くする
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check
+        run: npx vue-tsc --noEmit
+
+      - name: Test
+        run: npm test
+
+  # デバイスホスト（ユーザーのライブラリをリンクして動かす部分）を、実際の配布先と同じ
+  # Windows + MSYS2（UCRT64）の gcc で動かして確かめる
+  host-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Test device host (MSYS2 UCRT64)
+        run: npx vitest run electron/host
+        env:
+          TESTRO2_TEST_GCC: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe
+          # gcc が見つからなければテストを飛ばさずに失敗させる
+          TESTRO2_REQUIRE_GCC: '1'

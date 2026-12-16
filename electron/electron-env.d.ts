@@ -27,4 +27,6 @@ interface Window {
   sim: import('../src/shared/model').SimApi
   /** アプリの設定の API */
   settings: import('../src/shared/model').SettingsApi
+  /** プロジェクト（構成の保持・保存・読み込み）の API */
+  project: import('../src/shared/model').ProjectApi
 }

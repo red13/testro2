@@ -11,12 +11,40 @@ export type DeviceInfo = {
   host: string
   /** 待ち受けポート。0 は自動割り当て */
   port: number
+  /**
+   * 紐付けるライブラリ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）。テスト対象のノードで使う。
+   * Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かす
+   */
+  library?: LibraryRef
+}
+
+export type LibraryRef = {
+  /** ライブラリのファイルのパス */
+  path: string
 }
 
 /** 仮想デバイスを表すノード */
+/**
+ * ノードの役割。
+ * - target: テスト対象。ユーザーのコード（.a / .dll）を載せる。シナリオからは直接操作・観測しない
+ * - external: 外部。シナリオから操作（send）・観測（expect）する、システムの境界の外側のデバイス
+ */
+export type NodeRole = 'target' | 'external'
+
+export const NODE_ROLES: readonly NodeRole[] = ['target', 'external']
+
+export const NODE_ROLE_LABEL: Record<NodeRole, string> = {
+  target: 'テスト対象',
+  external: '外部',
+}
+
+/** 役割を書いていない（#34 より前に保存した）ファイルを読み込んだときの役割 */
+export const DEFAULT_NODE_ROLE: NodeRole = 'target'
+
 export type DeviceNode = {
   id: string
   name: string
+  role: NodeRole
   // 以下は表示用
   x: number
   y: number
@@ -25,10 +53,21 @@ export type DeviceNode = {
 }
 
 /** 編集ダイアログで変更できる項目 */
-export type NodeEdit = Pick<DeviceNode, 'name' | 'device'>
+export type NodeEdit = Pick<DeviceNode, 'name' | 'role' | 'device'>
 
-/** 通信方式。まずは TCP のみ */
-export type Transport = 'tcp'
+/**
+ * 通信方式。
+ * - queue: 内部キュー（標準）。testro2 のプロセス内で受け渡し、仮想時間で動く。毎回同じ順序・同じ結果になる
+ * - tcp: 実際の TCP ソケット。外部のプロセスや実機とつなぐ場合に使う（実時間で動く）
+ */
+export type Transport = 'queue' | 'tcp'
+
+export const TRANSPORTS: readonly Transport[] = ['queue', 'tcp']
+
+export const TRANSPORT_LABEL: Record<Transport, string> = {
+  queue: '内部キュー',
+  tcp: 'TCP',
+}
 
 /** 送信側ノードから受信側ノードへの接続 */
 export type Connection = {
@@ -45,10 +84,11 @@ export const DEFAULT_HOST = '127.0.0.1'
 export const createId = (): string => crypto.randomUUID()
 
 export const createDeviceNode = (
-  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'color'> & { device?: Partial<DeviceInfo> }
+  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'color'> & { role?: NodeRole; device?: Partial<DeviceInfo> }
 ): DeviceNode => ({
   id: createId(),
   name: params.name,
+  role: params.role ?? DEFAULT_NODE_ROLE,
   x: params.x,
   y: params.y,
   color: params.color,
@@ -56,14 +96,15 @@ export const createDeviceNode = (
     kind: params.device?.kind ?? 'Device',
     host: params.device?.host ?? DEFAULT_HOST,
     port: params.device?.port ?? 0,
+    ...(params.device?.library ? { library: { path: params.device.library.path } } : {}),
   },
 })
 
-export const createConnection = (from: string, to: string): Connection => ({
+export const createConnection = (from: string, to: string, transport: Transport = 'queue'): Connection => ({
   id: createId(),
   from,
   to,
-  transport: 'tcp',
+  transport,
 })
 
 // ---- シミュレーション（main プロセス）とのやりとり ----
@@ -71,26 +112,64 @@ export const createConnection = (from: string, to: string): Connection => ({
 /** コネクションの状態 */
 export type LinkState = 'connecting' | 'open' | 'closed' | 'error'
 
-/** シミュレーション開始時に渡す構成 */
+/** 構成（ノードとコネクション）。シミュレーションはこの構成で動く */
 export type SimConfig = {
   nodes: DeviceNode[]
   connections: Connection[]
 }
 
+/** 構成。保存・読み込みや画面との受け渡しで使う（SimConfig と同じ形） */
+export type Architecture = SimConfig
+
+/** 新しく起動したときの構成 */
+export const createDefaultArchitecture = (): Architecture => {
+  const nodes = [
+    createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', role: 'external', device: { kind: 'Runner' } }),
+    createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
+    createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
+  ]
+  return {
+    nodes,
+    connections: [createConnection(nodes[0].id, nodes[1].id), createConnection(nodes[1].id, nodes[2].id)],
+  }
+}
+
 /** 送信データ。テキスト（UTF-8）か HEX（例: '01 02 FF'）のどちらか */
 export type SendData = { text: string } | { hex: string }
 
-/** main プロセスから通知されるイベント。at は発生時刻（ms） */
-export type SimEvent =
+/**
+ * main プロセスから通知されるイベント。at は発生した実際の時刻（ms）。
+ * 仮想時間で実行したときは vt に仮想時間（ms）が入る
+ */
+export type SimEvent = (
   | { type: 'sent'; at: number; connectionId: string; from: string; to: string; bytes: Uint8Array }
   | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
   | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
   | { type: 'error'; at: number; nodeId?: string; message: string }
+  /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
+  | { type: 'output'; at: number; nodeId: string; text: string }
+) & { vt?: number }
+
+/**
+ * シミュレーションの実行のしかた。コネクションの方式で決まる
+ * - virtual: すべて内部キュー。仮想時間のエンジンで動かす
+ * - tcp: すべて TCP。実時間で、各ノードが実際にポートを開く
+ */
+export type SimMode = 'virtual' | 'tcp'
+
+export type SimStartResult = {
+  mode: SimMode
+  ports: Record<string, number>
+  logFile: string | null
+}
 
 /** preload が window.sim として公開する API */
 export type SimApi = {
-  /** 開始し、ノードID → 実ポート の対応と、通信ログのファイルパス（出力しない設定なら null）を返す */
-  start(config: SimConfig): Promise<{ ports: Record<string, number>; logFile: string | null }>
+  /**
+   * main が持つ現在の構成で開始し、実行のしかた（mode）、ノードID → 実ポート の対応（TCP のときだけ）、
+   * 通信ログのファイルパス（出力しない設定なら null）を返す
+   */
+  start(): Promise<SimStartResult>
   stop(): Promise<void>
   send(connectionId: string, data: SendData): Promise<void>
   /** イベントを購読する。戻り値の関数で購読解除 */
@@ -106,20 +185,63 @@ export type AppSettings = {
     /** 保存先フォルダ。空文字なら既定（アプリのデータフォルダ/logs） */
     dir: string
   }
+  library: {
+    /** ライブラリのリンクに使う gcc（MSYS2 UCRT64）の場所。空文字なら既定 */
+    gccPath: string
+  }
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   log: { enabled: true, dir: '' },
+  library: { gccPath: '' },
 }
+
+export type SettingsPatch = { log?: Partial<AppSettings['log']>; library?: Partial<AppSettings['library']> }
 
 /** preload が window.settings として公開する API */
 export type SettingsApi = {
-  /** 設定と、既定の通信ログ保存先を返す */
-  get(): Promise<{ settings: AppSettings; defaultLogDir: string }>
+  /** 設定と、既定の通信ログ保存先・既定の gcc の場所を返す */
+  get(): Promise<{ settings: AppSettings; defaultLogDir: string; defaultGccPath: string }>
   /** 設定を更新し、更新後の設定を返す */
-  update(patch: { log?: Partial<AppSettings['log']> }): Promise<AppSettings>
+  update(patch: SettingsPatch): Promise<AppSettings>
+  /** gcc を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  chooseGcc(): Promise<string | null>
   /** フォルダ選択ダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
   chooseLogDir(): Promise<string | null>
   /** 通信ログの保存先フォルダを OS のファイルマネージャで開く */
   openLogDir(): Promise<void>
+}
+
+// ---- プロジェクト（構成の保存・読み込み） ----
+
+/** main が持つ構成の状態 */
+export type ProjectSnapshot = {
+  architecture: Architecture
+  /** 保存先・読み込み元のファイル。まだ保存していなければ null */
+  filePath: string | null
+  /** 最後に保存・読み込みしてから変更があるか */
+  dirty: boolean
+  /** 構成が変わるたびに増える番号 */
+  revision: number
+  /** シミュレーション実行中で、構成を変更できない */
+  locked: boolean
+}
+
+/** 保存・読み込みの結果。canceled はダイアログでキャンセルされた */
+export type ProjectFileResult = { canceled: boolean; snapshot: ProjectSnapshot }
+
+/** preload が window.project として公開する API */
+export type ProjectApi = {
+  get(): Promise<ProjectSnapshot>
+  /** 構成全体を置き換える。検証に通らなければエラー */
+  update(architecture: Architecture): Promise<ProjectSnapshot>
+  /** 現在のファイルに保存する。まだファイルがなければ保存先を選ぶ */
+  save(): Promise<ProjectFileResult>
+  saveAs(): Promise<ProjectFileResult>
+  /** ファイルを選んで読み込む。未保存の変更があれば確認する */
+  open(): Promise<ProjectFileResult>
+  /** main で構成や状態が変わったら呼ばれる。戻り値で購読解除 */
+  onChanged(callback: (snapshot: ProjectSnapshot) => void): () => void
+  /** ライブラリ（.a / .dll）を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
+  chooseLibrary(current?: string): Promise<string | null>
 }

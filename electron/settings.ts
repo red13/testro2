@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { type AppSettings, DEFAULT_SETTINGS } from '../src/shared/model'
+import { type AppSettings, type SettingsPatch, DEFAULT_SETTINGS } from '../src/shared/model'
 
 /**
  * アプリの設定を JSON ファイルに保存・読み込みする。
@@ -16,6 +16,9 @@ export const createSettingsStore = (filePath: string) => {
           enabled: typeof saved?.log?.enabled === 'boolean' ? saved.log.enabled : DEFAULT_SETTINGS.log.enabled,
           dir: typeof saved?.log?.dir === 'string' ? saved.log.dir : DEFAULT_SETTINGS.log.dir,
         },
+        library: {
+          gccPath: typeof saved?.library?.gccPath === 'string' ? saved.library.gccPath : DEFAULT_SETTINGS.library.gccPath,
+        },
       }
     } catch {
       return structuredClone(DEFAULT_SETTINGS)
@@ -29,12 +32,16 @@ export const createSettingsStore = (filePath: string) => {
       return structuredClone(current)
     },
 
-    update(patch: { log?: Partial<AppSettings['log']> }): AppSettings {
+    update(patch: SettingsPatch): AppSettings {
       const log = patch?.log ?? {}
+      const library = patch?.library ?? {}
       current = {
         log: {
           enabled: typeof log.enabled === 'boolean' ? log.enabled : current.log.enabled,
           dir: typeof log.dir === 'string' ? log.dir.trim() : current.log.dir,
+        },
+        library: {
+          gccPath: typeof library.gccPath === 'string' ? library.gccPath.trim() : current.library.gccPath,
         },
       }
       fs.mkdirSync(path.dirname(filePath), { recursive: true })

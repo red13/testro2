@@ -4,10 +4,21 @@ import {
   type NodeColor,
   type NodeEdit,
   type LinkState,
+  type Transport,
+  TRANSPORT_LABEL,
+  NODE_ROLE_LABEL,
   createDeviceNode,
   createConnection,
 } from '../shared/model'
-import { nodes, connections } from '../state/architecture'
+import {
+  nodes,
+  connections,
+  project,
+  commitArchitecture,
+  saveProject,
+  saveProjectAs,
+  openProject,
+} from '../state/architecture'
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import NodeEditDialog from './NodeEditDialog.vue'
 import SendDataPanel from './SendDataPanel.vue'
@@ -17,13 +28,20 @@ import { commLog } from '../state/commLog'
 // 実行中（開始・停止の処理中も含む）は構成を変更できない
 const locked = computed(() => simulation.status !== 'stopped')
 const isRunning = computed(() => simulation.status === 'running')
+const modeLabel = computed(() => (simulation.mode === 'virtual' ? '仮想時間' : 'TCP'))
+
+// 右クリックしたコネクションの方式（停止中のメニューで、いまの方式に印を付ける）
+const contextTransport = computed(() =>
+  contextMenu.value.type === 'connection'
+    ? connections.value.find(c => c.id === contextMenu.value.targetId)?.transport ?? null
+    : null)
 
 const toggleSimulation = () => {
   if (simulation.status === 'stopped') {
     // 接続待ちの状態などは開始前に解除しておく
     connectingFrom.value = null
     editingNodeId.value = null
-    void startSimulation(nodes.value, connections.value)
+    void startSimulation()
   } else if (simulation.status === 'running') {
     void stopSimulation()
   }
@@ -85,10 +103,21 @@ const saveNodeEdit = (edit: NodeEdit) => {
   const target = editingNode.value
   if (target) {
     target.name = edit.name
+    target.role = edit.role
     target.device = edit.device
+    void commitArchitecture()
   }
   editingNodeId.value = null
 }
+
+/** パスの最後の部分（ファイル名） */
+const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
+
+// ツールバーに出すファイル名（未保存の変更があれば * を付ける）
+const fileLabel = computed(() => {
+  const name = project.filePath ? project.filePath.split(/[\\/]/).pop() : '無題'
+  return `${project.dirty ? '* ' : ''}${name}`
+})
 
 const hideContextMenu = () => {
   contextMenu.value.visible = false
@@ -104,14 +133,23 @@ const handleMenuAction = (action: string) => {
     hideContextMenu()
     return
   }
-  if (action === 'delete') {
+  if (action.startsWith('transport:') && contextMenu.value.type === 'connection') {
+    const transport = action.slice('transport:'.length) as Transport
+    const target = connections.value.find(c => c.id === contextMenu.value.targetId)
+    if (target && target.transport !== transport) {
+      target.transport = transport
+      void commitArchitecture()
+    }
+  } else if (action === 'delete') {
     if (contextMenu.value.type === 'node' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
       nodes.value = nodes.value.filter(n => n.id !== id)
       connections.value = connections.value.filter(c => c.from !== id && c.to !== id)
+      void commitArchitecture()
     } else if (contextMenu.value.type === 'connection' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
       connections.value = connections.value.filter(c => c.id !== id)
+      void commitArchitecture()
     }
   } else if (action === 'edit' && contextMenu.value.type === 'node') {
     editingNodeId.value = contextMenu.value.targetId
@@ -128,15 +166,17 @@ const addNode = () => {
 
   nodes.value.push(createDeviceNode({
     name: 'New Node',
-    x: 100 + Math.random() * 200,
-    y: 100 + Math.random() * 200,
+    x: Math.round(100 + Math.random() * 200),
+    y: Math.round(100 + Math.random() * 200),
     color,
   }))
+  void commitArchitecture()
 }
 
 const startDrag = (id: string, event: MouseEvent) => {
   if (connectingFrom.value !== null) return // don't drag if we are trying to connect
   draggingNode.value = id
+  dragMoved = false
   const target = nodes.value.find(n => n.id === id)
   if (target) {
     mouseOffset.value = {
@@ -153,6 +193,7 @@ const onNodeClick = (id: string) => {
     const exists = connections.value.some(c => c.from === from && c.to === id)
     if (from !== id && !exists) {
       connections.value.push(createConnection(from, id))
+      void commitArchitecture()
     }
     connectingFrom.value = null
   }
@@ -173,12 +214,18 @@ const onMouseMove = (event: MouseEvent) => {
     if (target) {
       target.x = event.clientX - mouseOffset.value.x
       target.y = event.clientY - mouseOffset.value.y
+      dragMoved = true
     }
   }
 }
 
+// ドラッグ中の位置は画面の中だけで持ち、ドラッグを終えたときに main に送る
+let dragMoved = false
+
 const stopDrag = () => {
+  if (draggingNode.value !== null && dragMoved) void commitArchitecture()
   draggingNode.value = null
+  dragMoved = false
 }
 
 const onGlobalClick = (e: MouseEvent) => {
@@ -238,11 +285,13 @@ const getComputedLines = () => {
         x2: n2.x + 80, y2: n2.y + 30,
         color: state ? LINK_COLORS[state] : 'var(--accent)',
         animated: state === null || state === 'open',
+        // 内部キューは実線、TCP は点線
+        dash: conn.transport === 'tcp' ? '6 4' : undefined,
         // 送信した直後は線を強調表示する
         flashing: !!commLog.flashing[conn.id],
-        title: state
+        title: `[${TRANSPORT_LABEL[conn.transport]}] ` + (state
           ? `${n1.name} → ${n2.name}: ${state}${simulation.linkErrors[conn.id] ? `（${simulation.linkErrors[conn.id]}）` : ''}`
-          : `${n1.name} → ${n2.name}`,
+          : `${n1.name} → ${n2.name}`),
       })
     }
   }
@@ -265,9 +314,17 @@ const getActiveLine = () => {
 <template>
   <div class="architecture-board">
     <div class="board-toolbar">
-      <h2 style="font-size: 1.1rem; flex: 1; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
-      <span v-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
-      <span v-else-if="isRunning" class="sim-status">● Running</span>
+      <h2 style="font-size: 1.1rem; color: var(--text-main); font-weight: 600;">Architecture Editor</h2>
+      <span class="file-label" :title="project.filePath ?? 'まだ保存していません'">{{ fileLabel }}</span>
+      <div class="file-actions">
+        <button class="btn btn-small" :disabled="locked" title="プロジェクトファイルを開く" @click="openProject">Open</button>
+        <button class="btn btn-small" title="プロジェクトを保存" @click="saveProject">Save</button>
+        <button class="btn btn-small" title="名前を付けて保存" @click="saveProjectAs">Save As</button>
+      </div>
+      <span class="toolbar-spacer"></span>
+      <span v-if="project.error" class="sim-error" :title="project.error">{{ project.error }}</span>
+      <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
+      <span v-else-if="isRunning" class="sim-status">● Running（{{ modeLabel }}）</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
               :class="isRunning ? 'btn-stop' : 'btn-primary'"
@@ -288,7 +345,7 @@ const getActiveLine = () => {
       <svg class="connections" width="100%" height="100%">
         <line v-for="line in getComputedLines()" :key="line.id"
               :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2"
-              :stroke="line.color" stroke-width="3" stroke-dasharray="6 4"
+              :stroke="line.color" stroke-width="3" :stroke-dasharray="line.dash"
               class="link-line"
               :class="{ 'animated-line': line.animated, flashing: line.flashing }"
               style="pointer-events: auto; cursor: pointer;"
@@ -305,7 +362,7 @@ const getActiveLine = () => {
 
       <div v-for="node in nodes" :key="node.id"
            class="node"
-           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id }]"
+           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id, external: node.role === 'external' }]"
            :style="{ left: node.x + 'px', top: node.y + 'px' }"
            @mousedown.left="startDrag(node.id, $event)"
            @click.stop="onNodeClick(node.id)"
@@ -314,7 +371,7 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }}<template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
         </div>
       </div>
@@ -348,6 +405,14 @@ const getActiveLine = () => {
       </template>
 
       <template v-else-if="contextMenu.type === 'connection'">
+        <div class="menu-label">方式</div>
+        <div class="menu-item" @click="handleMenuAction('transport:queue')">
+          <span class="menu-check">{{ contextTransport === 'queue' ? '✓' : '' }}</span>内部キュー（仮想時間）
+        </div>
+        <div class="menu-item" @click="handleMenuAction('transport:tcp')">
+          <span class="menu-check">{{ contextTransport === 'tcp' ? '✓' : '' }}</span>TCP（外部接続用）
+        </div>
+        <div class="menu-divider"></div>
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
       </template>
     </div>
@@ -405,6 +470,40 @@ const getActiveLine = () => {
 
 .btn-primary:hover {
   background: var(--accent-hover);
+}
+
+/* ツールバーの要素は縮めず、長いエラーメッセージの方を省略表示にする */
+.board-toolbar > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.board-toolbar > .sim-error {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.file-label {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.btn-small {
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+.toolbar-spacer {
+  flex: 1;
 }
 
 .btn-stop {
@@ -574,6 +673,11 @@ line.link-line:hover {
 .node-secondary .node-indicator { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; }
 .node-accent .node-indicator { background: #10b981; box-shadow: 0 0 8px #10b981; }
 
+/* 外部のノード（システムの境界の外側）は枠を点線にする */
+.node.external {
+  border-style: dashed;
+}
+
 .node-label {
   display: flex;
   flex-direction: column;
@@ -629,6 +733,18 @@ line.link-line:hover {
   height: 1px;
   background: var(--border-color);
   margin: 6px 0;
+}
+
+.menu-label {
+  padding: 6px 16px 2px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.menu-check {
+  display: inline-block;
+  width: 16px;
+  color: var(--accent);
 }
 
 .menu-disabled {

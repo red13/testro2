@@ -12,4 +12,15 @@ export const SETTINGS_CHANNEL = {
   update: 'settings:update',
   chooseLogDir: 'settings:chooseLogDir',
   openLogDir: 'settings:openLogDir',
+  chooseGcc: 'settings:chooseGcc',
+} as const
+
+export const PROJECT_CHANNEL = {
+  get: 'project:get',
+  update: 'project:update',
+  save: 'project:save',
+  saveAs: 'project:saveAs',
+  open: 'project:open',
+  changed: 'project:changed',
+  chooseLibrary: 'project:chooseLibrary',
 } as const
