@@ -117,3 +117,16 @@ Electron / Vue 3 / TypeScript / Vite / electron-builder
 
 - 開発は `develop` ブランチで行い、リリース時に `main` へマージします
 - 作業は Issue 単位でブランチを切り（例: `feature/20-log-file`）、`develop` への Pull Request でマージします
+- `develop` / `main` への Pull Request では、GitHub Actions でテストと型チェックが自動で実行されます
+
+### テスト
+
+```bash
+npm test
+```
+
+テストには [Vitest](https://vitest.dev/) を使っています。テストファイルは対象のすぐ隣に `*.test.ts` で置きます（例: `electron/engine/engine.test.ts`）。設定は `vitest.config.ts` です。
+
+- 対象は main プロセス側と、画面と共用のコード（Node.js で動く部分）です
+- 通信の模擬のテストは、実際に `127.0.0.1` で TCP の待ち受け・接続を行います
+- 仮想時間の実行エンジンは「同じ入力なら毎回同じ順序・同じ結果になる」ことが要なので、処理順そのものもテストで固定しています。処理順を意図して変えた場合は、テストの期待値も合わせて更新してください
