@@ -5,16 +5,32 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
 const MSG_RECEIVE = 0x01
 const MSG_QUIT = 0x02
+const MSG_INIT = 0x03
+const MSG_TIMER = 0x04
 const MSG_READY = 0x81
 const MSG_RESULT = 0x82
-const PROTOCOL_VERSION = 1
+const MSG_SEND = 0x83
+const MSG_TIMER_SET = 0x84
+const MSG_TIMER_CANCEL = 0x85
+const MSG_DONE = 0x86
+export const PROTOCOL_VERSION = 2
 
 /** 起動（READY が届くまで）を待つ時間 */
 const START_TIMEOUT_MS = 10_000
 /** QUIT を送ってから終了を待つ時間。過ぎたら強制終了する */
 const QUIT_TIMEOUT_MS = 3_000
 
-export type ReceiveResult = {
+/** 呼び出しの処理中に、ライブラリが testro2 の関数を呼んだ内容（呼んだ順） */
+export type HostAction =
+  | { type: 'send'; to: string; data: Uint8Array }
+  | { type: 'timerSet'; id: number; ms: number; repeat: boolean }
+  | { type: 'timerCancel'; id: number }
+
+export type CallResult = {
+  actions: HostAction[]
+}
+
+export type ReceiveResult = CallResult & {
   /** on_receive の戻り値 */
   ret: number
   /** 応答データ（ret > 0 のとき） */
@@ -34,13 +50,25 @@ export type DeviceHostOptions = {
   cwd?: string
 }
 
+type Pending = {
+  actions: HostAction[]
+  resolve: (r: ReceiveResult) => void
+  reject: (e: Error) => void
+}
+
+const timeBytes = (now: number) => {
+  const b = Buffer.alloc(8)
+  b.writeBigUInt64LE(BigInt(now))
+  return b
+}
+
 /**
  * デバイスホスト（ユーザーのライブラリをリンクした実行ファイル）を子プロセスとして動かす。
- * 呼び出しは1件ずつ行い、返事を待ってから次を送る。
+ * 呼び出しは1件ずつ行い、返事（RESULT / DONE）を待ってから次を送る。
  */
 export class DeviceHost extends EventEmitter<HostEvents> {
   private buffer = Buffer.alloc(0)
-  private pending: { resolve: (r: ReceiveResult) => void; reject: (e: Error) => void } | null = null
+  private pending: Pending | null = null
   private exited = false
   private quitting = false
   private exitInfo = ''
@@ -109,26 +137,25 @@ export class DeviceHost extends EventEmitter<HostEvents> {
     return !this.exited
   }
 
-  /** on_receive を呼び、結果を返す。前の呼び出しが終わってから送る */
-  receive(from: string, data: Uint8Array): Promise<ReceiveResult> {
-    const run = () => new Promise<ReceiveResult>((resolve, reject) => {
-      if (this.exited) {
-        reject(new Error(`ライブラリのプロセスは終了しています（${this.exitInfo}）`))
-        return
-      }
-      const name = Buffer.from(from, 'utf8')
-      if (name.length > 0xffff) {
-        reject(new Error('送信元の名前が長すぎます'))
-        return
-      }
-      const head = Buffer.alloc(2)
-      head.writeUInt16LE(name.length)
-      this.pending = { resolve, reject }
-      this.write(MSG_RECEIVE, Buffer.concat([head, name, Buffer.from(data)]))
-    })
-    const p = this.chain.then(run, run)
-    this.chain = p.catch(() => {})
-    return p
+  /** 開始時に testro2_init（ある場合）を呼ぶ */
+  init(now: number): Promise<CallResult> {
+    return this.call(MSG_INIT, timeBytes(now))
+  }
+
+  /** on_receive を呼ぶ */
+  receive(now: number, from: string, data: Uint8Array): Promise<ReceiveResult> {
+    const name = Buffer.from(from, 'utf8')
+    if (name.length > 0xffff) return Promise.reject(new Error('送信元の名前が長すぎます'))
+    const head = Buffer.alloc(2)
+    head.writeUInt16LE(name.length)
+    return this.call(MSG_RECEIVE, Buffer.concat([timeBytes(now), head, name, Buffer.from(data)]))
+  }
+
+  /** 登録されたタイマーの関数を呼ぶ */
+  timer(now: number, id: number): Promise<CallResult> {
+    const body = Buffer.alloc(4)
+    body.writeUInt32LE(id)
+    return this.call(MSG_TIMER, Buffer.concat([timeBytes(now), body]))
   }
 
   /** 正常終了させる（gcov のカバレッジを出力させるため）。終わらなければ強制終了する */
@@ -150,6 +177,21 @@ export class DeviceHost extends EventEmitter<HostEvents> {
     this.child.kill()
   }
 
+  /** 呼び出しを送り、返事（RESULT / DONE）までに届いた指示と結果を返す。前の呼び出しが終わってから送る */
+  private call(type: number, payload: Buffer): Promise<ReceiveResult> {
+    const run = () => new Promise<ReceiveResult>((resolve, reject) => {
+      if (this.exited) {
+        reject(new Error(`ライブラリのプロセスは終了しています（${this.exitInfo}）`))
+        return
+      }
+      this.pending = { actions: [], resolve, reject }
+      this.write(type, payload)
+    })
+    const p = this.chain.then(run, run)
+    this.chain = p.catch(() => {})
+    return p
+  }
+
   private write(type: number, payload: Buffer) {
     const header = Buffer.alloc(5)
     header[0] = type
@@ -164,20 +206,46 @@ export class DeviceHost extends EventEmitter<HostEvents> {
       if (this.buffer.length < 5 + len) return
       const payload = this.buffer.subarray(5, 5 + len)
       this.buffer = this.buffer.subarray(5 + len)
+      this.handle(type, payload, onReady)
+    }
+  }
 
-      if (type === MSG_READY) {
-        const version = payload.length >= 4 ? payload.readUInt32LE(0) : 0
-        if (version !== PROTOCOL_VERSION) {
-          this.output(`[testro2] デバイスホストのプロトコルのバージョンが違います（${version}）\n`)
-        }
-        onReady()
-      } else if (type === MSG_RESULT && this.pending) {
-        const ret = payload.readInt32LE(0)
-        const resp = new Uint8Array(payload.subarray(4))
-        const pending = this.pending
-        this.pending = null
-        pending.resolve({ ret, resp })
+  private handle(type: number, payload: Buffer, onReady: () => void) {
+    if (type === MSG_READY) {
+      const version = payload.length >= 4 ? payload.readUInt32LE(0) : 0
+      if (version !== PROTOCOL_VERSION) {
+        this.output(`[testro2] デバイスホストのプロトコルのバージョンが違います（${version}）\n`)
       }
+      onReady()
+      return
+    }
+    const pending = this.pending
+    if (!pending) return
+
+    switch (type) {
+      case MSG_SEND: {
+        const toLen = payload.readUInt16LE(0)
+        pending.actions.push({
+          type: 'send',
+          to: payload.subarray(2, 2 + toLen).toString('utf8'),
+          data: new Uint8Array(payload.subarray(2 + toLen)),
+        })
+        break
+      }
+      case MSG_TIMER_SET:
+        pending.actions.push({ type: 'timerSet', id: payload.readUInt32LE(0), ms: payload.readUInt32LE(4), repeat: payload[8] === 1 })
+        break
+      case MSG_TIMER_CANCEL:
+        pending.actions.push({ type: 'timerCancel', id: payload.readUInt32LE(0) })
+        break
+      case MSG_RESULT:
+        this.pending = null
+        pending.resolve({ actions: pending.actions, ret: payload.readInt32LE(0), resp: new Uint8Array(payload.subarray(4)) })
+        break
+      case MSG_DONE:
+        this.pending = null
+        pending.resolve({ actions: pending.actions, ret: 0, resp: new Uint8Array() })
+        break
     }
   }
 
