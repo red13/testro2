@@ -85,6 +85,7 @@ npm run build
 
    これらは testro2 から呼ばれている間（`on_receive`・`testro2_init`・タイマーの関数の中）だけ使える
 2. MSYS2 の UCRT64 環境の gcc で `.a` または `.so` にビルドする（[`samples/echo`](samples/echo)、周期送信の例は [`samples/periodic`](samples/periodic) を参照）
+   - `.so` でも、`testro2_send` などを使うために追加のファイルやオプションは要りません（これらの関数は、実行時にデバイスホストから探して呼びます）
 3. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」でファイルを選ぶ
 4. gcc が既定の場所（`C:\msys64\ucrt64\bin\gcc.exe`）にない場合は、**Settings** の「ライブラリ」で指定する
 5. コネクションを内部キューにして Start する（ライブラリは内部キュー方式でだけ動く）

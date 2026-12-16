@@ -57,30 +57,78 @@ void testro2_init(void);
 /** タイマーで呼ばれる関数 */
 typedef void (*testro2_timer_fn)(void);
 
-/**
- * デバイス名 to へデータを送る（受信への応答以外の送信。周期送信など）。
- * 送ったデータは、同じ仮想時間のうちに届く。to へのコネクションがなければ testro2 のログにエラーが記録される。
- * @return 0: 送信を受け付けた / <0: 使えない場面で呼んだ、または引数が不正
+/*
+ * 以下の関数の説明:
+ *
+ * int testro2_send(const char *to, const uint8_t *data, size_t len);
+ *   デバイス名 to へデータを送る（受信への応答以外の送信。周期送信など）。
+ *   送ったデータは、同じ仮想時間のうちに届く。to へのコネクションがなければ testro2 のログにエラーが記録される。
+ *   @return 0: 送信を受け付けた / <0: 使えない場面で呼んだ、または引数が不正
+ *
+ * int testro2_every(uint32_t period_ms, testro2_timer_fn fn);
+ *   period_ms（1 以上）ごとに fn を呼ぶタイマーを登録する。最初の呼び出しは period_ms 後。
+ *   @return タイマー ID（>0）。testro2_cancel で止められる / <0: 使えない場面で呼んだ、または引数が不正
+ *
+ * int testro2_after(uint32_t delay_ms, testro2_timer_fn fn);
+ *   delay_ms 後に1回だけ fn を呼ぶタイマーを登録する。0 なら同じ仮想時間のうちに、いまの処理のあとで呼ぶ。
+ *   @return タイマー ID（>0） / <0: 使えない場面で呼んだ、または引数が不正
+ *
+ * void testro2_cancel(int timer_id);
+ *   タイマーを止める。
+ *
+ * uint64_t testro2_now(void);
+ *   現在の仮想時間（ms）。
  */
-int testro2_send(const char *to, const uint8_t *data, size_t len);
-
-/**
- * period_ms（1 以上）ごとに fn を呼ぶタイマーを登録する。最初の呼び出しは period_ms 後。
- * @return タイマー ID（>0）。testro2_cancel で止められる / <0: 使えない場面で呼んだ、または引数が不正
+#if defined(_WIN32) && !defined(TESTRO2_HOST_IMPL)
+/*
+ * Windows の .so（DLL）は、リンクするときに使う関数がすべて見つかっていなければならない。
+ * これらの関数はデバイスホスト（実行ファイル）の中にあるので、ライブラリ側では
+ * 実行時にデバイスホストから関数を探して呼ぶ（.a でも同じ仕組みで動く）。
+ * ライブラリのビルドに、追加のファイルやオプションは要らない。
  */
-int testro2_every(uint32_t period_ms, testro2_timer_fn fn);
-
-/**
- * delay_ms 後に1回だけ fn を呼ぶタイマーを登録する。0 なら同じ仮想時間のうちに、いまの処理のあとで呼ぶ。
- * @return タイマー ID（>0） / <0: 使えない場面で呼んだ、または引数が不正
- */
-int testro2_after(uint32_t delay_ms, testro2_timer_fn fn);
-
-/** タイマーを止める */
-void testro2_cancel(int timer_id);
-
-/** 現在の仮想時間（ms） */
-uint64_t testro2_now(void);
+typedef void (*testro2__proc)(void);
+void *testro2__module(const char *name) __asm__("GetModuleHandleA");
+testro2__proc testro2__symbol(void *module, const char *name) __asm__("GetProcAddress");
+static inline testro2__proc testro2__find(const char *name) {
+  return testro2__symbol(testro2__module(NULL), name);
+}
+static inline int testro2_send(const char *to, const uint8_t *data, size_t len) {
+  static int (*fn)(const char *, const uint8_t *, size_t);
+  if (!fn) fn = (int (*)(const char *, const uint8_t *, size_t))testro2__find("testro2_send");
+  return fn ? fn(to, data, len) : -1;
+}
+static inline int testro2_every(uint32_t period_ms, testro2_timer_fn cb) {
+  static int (*fn)(uint32_t, testro2_timer_fn);
+  if (!fn) fn = (int (*)(uint32_t, testro2_timer_fn))testro2__find("testro2_every");
+  return fn ? fn(period_ms, cb) : -1;
+}
+static inline int testro2_after(uint32_t delay_ms, testro2_timer_fn cb) {
+  static int (*fn)(uint32_t, testro2_timer_fn);
+  if (!fn) fn = (int (*)(uint32_t, testro2_timer_fn))testro2__find("testro2_after");
+  return fn ? fn(delay_ms, cb) : -1;
+}
+static inline void testro2_cancel(int timer_id) {
+  static void (*fn)(int);
+  if (!fn) fn = (void (*)(int))testro2__find("testro2_cancel");
+  if (fn) fn(timer_id);
+}
+static inline uint64_t testro2_now(void) {
+  static uint64_t (*fn)(void);
+  if (!fn) fn = (uint64_t (*)(void))testro2__find("testro2_now");
+  return fn ? fn() : 0;
+}
+#else
+#if defined(_WIN32)
+#define TESTRO2_EXPORT __declspec(dllexport)
+#else
+#define TESTRO2_EXPORT
+#endif
+TESTRO2_EXPORT int testro2_send(const char *to, const uint8_t *data, size_t len);
+TESTRO2_EXPORT int testro2_every(uint32_t period_ms, testro2_timer_fn fn);
+TESTRO2_EXPORT int testro2_after(uint32_t delay_ms, testro2_timer_fn fn);
+TESTRO2_EXPORT void testro2_cancel(int timer_id);
+TESTRO2_EXPORT uint64_t testro2_now(void);
+#endif
 
 #ifdef __cplusplus
 }

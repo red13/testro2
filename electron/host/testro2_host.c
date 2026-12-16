@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define TESTRO2_HOST_IMPL /* testro2.h: API の関数をここで定義し、ライブラリから探せるよう公開する */
 #include "testro2.h"
 
 #ifdef _WIN32
@@ -112,7 +113,7 @@ static void send_message(unsigned char type, const void *a, size_t alen, const v
 
 /* ---- ライブラリから呼ばれる関数（testro2.h） ---- */
 
-int testro2_send(const char *to, const uint8_t *data, size_t len) {
+TESTRO2_EXPORT int testro2_send(const char *to, const uint8_t *data, size_t len) {
   if (!in_call) {
     warn("testro2_send は testro2 から呼ばれている間（on_receive・testro2_init・タイマーの関数の中）だけ使えます");
     return -1;
@@ -154,15 +155,15 @@ static int set_timer(uint32_t ms, testro2_timer_fn fn, int repeat) {
   return id;
 }
 
-int testro2_every(uint32_t period_ms, testro2_timer_fn fn) {
+TESTRO2_EXPORT int testro2_every(uint32_t period_ms, testro2_timer_fn fn) {
   return set_timer(period_ms, fn, 1);
 }
 
-int testro2_after(uint32_t delay_ms, testro2_timer_fn fn) {
+TESTRO2_EXPORT int testro2_after(uint32_t delay_ms, testro2_timer_fn fn) {
   return set_timer(delay_ms, fn, 0);
 }
 
-void testro2_cancel(int timer_id) {
+TESTRO2_EXPORT void testro2_cancel(int timer_id) {
   if (!in_call) {
     warn("testro2_cancel は testro2 から呼ばれている間（on_receive・testro2_init・タイマーの関数の中）だけ使えます");
     return;
@@ -173,7 +174,7 @@ void testro2_cancel(int timer_id) {
   send_message(MSG_TIMER_CANCEL, body, sizeof body, NULL, 0);
 }
 
-uint64_t testro2_now(void) {
+TESTRO2_EXPORT uint64_t testro2_now(void) {
   return current_time;
 }
 
