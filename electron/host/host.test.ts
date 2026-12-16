@@ -54,6 +54,10 @@ const startHost = async (lib: string) => {
 const text = (b: Uint8Array) => Buffer.from(b).toString()
 const bytes = (s: string) => new Uint8Array(Buffer.from(s))
 
+// CI の Windows のジョブでは、gcc が見つからないまま「飛ばして成功」にならないよう、必ず失敗させる
+if (!hasGcc && process.env.TESTRO2_REQUIRE_GCC) {
+  throw new Error(`gcc（${gcc}）が見つかりません（TESTRO2_REQUIRE_GCC が指定されています）`)
+}
 const suite = hasGcc ? describe : describe.skip
 if (!hasGcc) console.warn(`gcc（${gcc}）が見つからないため、デバイスホストのテストを飛ばします`)
 

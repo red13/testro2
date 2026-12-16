@@ -63,3 +63,5 @@ jobs:
         run: npx vitest run electron/host
         env:
           TESTRO2_TEST_GCC: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\gcc.exe
+          # gcc が見つからなければテストを飛ばさずに失敗させる
+          TESTRO2_REQUIRE_GCC: '1'
