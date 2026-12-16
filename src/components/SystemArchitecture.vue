@@ -6,6 +6,7 @@ import {
   type LinkState,
   type Transport,
   TRANSPORT_LABEL,
+  NODE_ROLE_LABEL,
   createDeviceNode,
   createConnection,
 } from '../shared/model'
@@ -102,6 +103,7 @@ const saveNodeEdit = (edit: NodeEdit) => {
   const target = editingNode.value
   if (target) {
     target.name = edit.name
+    target.role = edit.role
     target.device = edit.device
     void commitArchitecture()
   }
@@ -357,7 +359,7 @@ const getActiveLine = () => {
 
       <div v-for="node in nodes" :key="node.id"
            class="node"
-           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id }]"
+           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id, external: node.role === 'external' }]"
            :style="{ left: node.x + 'px', top: node.y + 'px' }"
            @mousedown.left="startDrag(node.id, $event)"
            @click.stop="onNodeClick(node.id)"
@@ -366,7 +368,7 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }}<template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
         </div>
       </div>
@@ -667,6 +669,11 @@ line.link-line:hover {
 .node-primary .node-indicator { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .node-secondary .node-indicator { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; }
 .node-accent .node-indicator { background: #10b981; box-shadow: 0 0 8px #10b981; }
+
+/* 外部のノード（システムの境界の外側）は枠を点線にする */
+.node.external {
+  border-style: dashed;
+}
 
 .node-label {
   display: flex;

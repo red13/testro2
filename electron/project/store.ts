@@ -6,7 +6,10 @@ import {
   type Connection,
   type DeviceNode,
   type NodeColor,
+  type NodeRole,
   type ProjectSnapshot,
+  DEFAULT_NODE_ROLE,
+  NODE_ROLES,
   type Transport,
   TRANSPORTS,
   createDefaultArchitecture,
@@ -54,6 +57,10 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (!isNonEmptyString(n.name)) errors.push(`${at}.name がありません`)
     if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) errors.push(`${at} の位置（x, y）が数値ではありません`)
     if (!COLORS.includes(n.color as NodeColor)) errors.push(`${at}.color は ${COLORS.join(' / ')} のいずれかです`)
+    // role は #34 で追加した項目。書いていない（それより前に保存した）ファイルはテスト対象として扱う
+    if (n.role !== undefined && !NODE_ROLES.includes(n.role as NodeRole)) {
+      errors.push(`${at}.role は ${NODE_ROLES.join(' / ')} のいずれかです`)
+    }
     if (!device) {
       errors.push(`${at}.device がありません`)
     } else {
@@ -69,6 +76,7 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     nodes.push({
       id: n.id as string,
       name: n.name as string,
+      role: (n.role as NodeRole | undefined) ?? DEFAULT_NODE_ROLE,
       x: n.x as number,
       y: n.y as number,
       color: n.color as NodeColor,

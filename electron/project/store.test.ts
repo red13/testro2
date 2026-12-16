@@ -6,7 +6,7 @@ import { ProjectStore, parseProjectFile, serializeProject, validateArchitecture 
 import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
 
 const node = (id: string, name: string, x = 0, y = 0) =>
-  ({ id, name, x, y, color: 'primary' as const, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
+  ({ id, name, role: 'target' as const, x, y, color: 'primary' as const, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
 const conn = (id: string, from: string, to: string) => ({ id, from, to, transport: 'tcp' as const })
 
 const sample = (): Architecture => ({
@@ -65,6 +65,38 @@ describe('validateArchitecture', () => {
 
   it('逆向きのコネクションは別のものとして作れる', () => {
     expect(validateArchitecture({ nodes: [node('a', 'A'), node('b', 'B')], connections: [conn('c1', 'a', 'b'), conn('c2', 'b', 'a')] }).ok).toBe(true)
+  })
+})
+
+describe('ノードの役割（テスト対象 / 外部）', () => {
+  it('target / external を受け付け、それ以外はエラー', () => {
+    const result = validateArchitecture({ nodes: [{ ...node('a', 'A'), role: 'external' }, node('b', 'B')], connections: [] })
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.architecture.nodes.map(n => n.role)).toEqual(['external', 'target'])
+    expect(firstError({ nodes: [{ ...node('a', 'A'), role: 'tester' }], connections: [] })).toMatch(/role は target \/ external/)
+  })
+
+  it('役割を書いていない古いファイル（#34 より前に保存）は、テスト対象として読み込む', () => {
+    const old = { version: 1, nodes: [{ id: 'a', name: 'A', x: 0, y: 0, color: 'primary', device: { kind: 'ECU', host: '127.0.0.1', port: 0 } }], connections: [] }
+    expect(parseProjectFile(JSON.stringify(old)).nodes[0].role).toBe('target')
+  })
+
+  it('既定の構成では、Test Runner が外部、それ以外がテスト対象', () => {
+    const roles = new ProjectStore().getArchitecture().nodes.map(n => `${n.name}:${n.role}`)
+    expect(roles).toEqual(['Test Runner:external', 'Testee:target', 'Stub:target'])
+  })
+
+  it('役割を設定して保存し、新しいストアで読み込むと元どおり', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-role-'))
+    const file = path.join(dir, 'role.testro.json')
+    const store = new ProjectStore(sample())
+    const edited = sample()
+    edited.nodes[0].role = 'external'
+    store.update(edited)
+    store.saveTo(file)
+
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).nodes.map((n: { role: string }) => n.role)).toEqual(['external', 'target'])
+    expect(new ProjectStore().openFrom(file).architecture.nodes.map(n => n.role)).toEqual(['external', 'target'])
   })
 })
 

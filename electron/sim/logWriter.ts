@@ -55,7 +55,7 @@ export class LogWriter {
       at: localIso(startedAt),
       type: 'start',
       ...(this.virtualTime ? { clock: 'virtual' } : {}),
-      nodes: config.nodes.map(n => ({ id: n.id, name: n.name, kind: n.device.kind, host: n.device.host, port: n.device.port })),
+      nodes: config.nodes.map(n => ({ id: n.id, name: n.name, role: n.role, kind: n.device.kind, host: n.device.host, port: n.device.port })),
       connections: config.connections.map(c => ({ id: c.id, from: this.name(c.from), to: this.name(c.to) })),
     })
   }
