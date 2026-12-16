@@ -24,14 +24,15 @@ export type NodeContext = {
 }
 
 /**
- * ノードの振る舞い。ここに .so の呼び出しなどをつなぐ。
- * OS のタイマーや sleep は使わず、時刻にかかわる処理は ctx.after / ctx.every で行う
+ * ノードの振る舞い。ここにライブラリ（デバイスホスト）の呼び出しなどをつなぐ。
+ * OS のタイマーや sleep は使わず、時刻にかかわる処理は ctx.after / ctx.every で行う。
+ * Promise を返した場合、エンジンはそれが終わるまで次のイベントに進まない（別プロセスの返事を待つため）
  */
 export type NodeBehavior = {
   /** 実行開始時（仮想時間 0）に、構成のノード順で呼ばれる */
-  start?(ctx: NodeContext): void
+  start?(ctx: NodeContext): void | Promise<void>
   /** データを受信したときに呼ばれる */
-  receive?(ctx: NodeContext, message: { from: string; bytes: Uint8Array }): void
+  receive?(ctx: NodeContext, message: { from: string; bytes: Uint8Array }): void | Promise<void>
 }
 
 export type EngineOptions = {
@@ -60,7 +61,7 @@ type Scheduled = {
   at: VirtualTime
   /** 予約した順番。同じ時刻のイベントはこの順に処理する */
   seq: number
-  run: () => void
+  run: () => void | Promise<void>
   cancelled: boolean
 }
 
@@ -87,6 +88,8 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
   private seq = 0
   private current: VirtualTime = 0
   private started = false
+  /** runUntil の実行中か（同時に2つ動かさない） */
+  private busy = false
   private readonly nodes: DeviceNode[]
   private readonly connections: Connection[]
   private readonly maxEventsPerInstant: number
@@ -111,27 +114,33 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
    * 仮想時間 end まで実行する。end までにイベントがなくなっても、時刻は end まで進める。
    * stopWhen を渡すと、各時刻の処理が終わる（settled）たびに呼び、true ならそこで止める
    */
-  runUntil(end: VirtualTime, options: { stopWhen?: (time: VirtualTime) => boolean } = {}): RunResult {
+  async runUntil(end: VirtualTime, options: { stopWhen?: (time: VirtualTime) => boolean } = {}): Promise<RunResult> {
     assertTime(end, '終了時刻', true)
     if (end < this.current) throw new Error(`終了時刻 ${end} が現在の時刻 ${this.current} より前です`)
+    if (this.busy) throw new Error('前の実行が終わる前に、次の実行を始めることはできません')
 
-    if (!this.started) this.start()
+    this.busy = true
+    try {
+      if (!this.started) this.start()
 
-    while (true) {
-      const next = this.peekTime()
-      if (next === undefined || next > end) break
+      while (true) {
+        const next = this.peekTime()
+        if (next === undefined || next > end) break
 
-      this.current = next
-      this.processInstant()
-      this.emit('settled', { time: this.current })
-      if (options.stopWhen?.(this.current)) return { now: this.current, stopped: true }
+        this.current = next
+        await this.processInstant()
+        this.emit('settled', { time: this.current })
+        if (options.stopWhen?.(this.current)) return { now: this.current, stopped: true }
+      }
+      this.current = end
+      return { now: this.current, stopped: false }
+    } finally {
+      this.busy = false
     }
-    this.current = end
-    return { now: this.current, stopped: false }
   }
 
   /** 現在の時刻から duration（ms）だけ実行する */
-  runFor(duration: VirtualTime, options: { stopWhen?: (time: VirtualTime) => boolean } = {}): RunResult {
+  async runFor(duration: VirtualTime, options: { stopWhen?: (time: VirtualTime) => boolean } = {}): Promise<RunResult> {
     assertTime(duration, '実行時間', true)
     return this.runUntil(this.current + duration, options)
   }
@@ -156,8 +165,8 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
     }
   }
 
-  /** 現在の時刻のイベントを、途中で同じ時刻に追加されたものも含めてすべて処理する */
-  private processInstant() {
+  /** 現在の時刻のイベントを、途中で同じ時刻に追加されたものも含めてすべて、1つずつ順に処理する */
+  private async processInstant() {
     let count = 0
     while (this.peekTime() === this.current) {
       const event = this.queue.shift()!
@@ -168,7 +177,7 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
         this.emitEvent({ type: 'error', message })
         throw new Error(message)
       }
-      event.run()
+      await event.run()
     }
   }
 
@@ -218,7 +227,7 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
           if (cancelled) return
           // 次回を先に予約してから呼ぶ（fn の中で取り消されても正しく止まるように）
           next = this.schedule(this.current + period, tick)
-          this.call(nodeId, fn)
+          return this.call(nodeId, fn)
         }
         next = this.schedule(this.current + first, tick)
         return () => {
@@ -242,7 +251,7 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
       this.emitEvent({ type: 'received', connectionId: connection.id, from, to, bytes: copy })
       const behavior = this.behaviors[to]
       if (behavior?.receive) {
-        this.call(to, () => behavior.receive!(this.context(to), { from, bytes: new Uint8Array(copy) }))
+        return this.call(to, () => behavior.receive!(this.context(to), { from, bytes: new Uint8Array(copy) }))
       }
     })
   }
@@ -253,10 +262,10 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
       this.connections.find(c => c.from === to && c.to === from)
   }
 
-  /** 振る舞いの中で起きた例外は、エラーとして通知して実行を続ける */
-  private call(nodeId: string, fn: () => void) {
+  /** 振る舞いの中で起きた例外は、エラーとして通知して実行を続ける。Promise なら終わるまで待つ */
+  private async call(nodeId: string, fn: () => void | Promise<void>) {
     try {
-      fn()
+      await fn()
     } catch (err) {
       this.emitEvent({ type: 'error', nodeId, message: err instanceof Error ? err.message : String(err) })
     }

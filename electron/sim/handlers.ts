@@ -53,7 +53,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
     const current = mode
     mode = null
     if (current === 'virtual') {
-      closeLog(runner.stop())
+      closeLog(await runner.stop())
     } else {
       await manager.stop()
       closeLog()
@@ -92,7 +92,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
 
       if (nextMode === 'virtual') {
         mode = 'virtual'
-        runner.start(config)
+        await runner.start(config)
         return { mode, ports: {}, logFile: log?.filePath ?? null }
       }
 
@@ -116,7 +116,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       const bytes = toBytes(data)
       if (mode === 'virtual') {
         // 送信・受信のイベントはエンジンが出す
-        runner.send(connectionId, bytes)
+        await runner.send(connectionId, bytes)
         return
       }
       const link = manager.getLink(connectionId)
