@@ -1,7 +1,7 @@
 import type { DeviceNode, SimConfig } from '../../src/shared/model'
-import type { NodeBehavior } from '../engine/engine'
+import type { Cancel, NodeBehavior, NodeContext } from '../engine/engine'
 import { buildDeviceHost, envWithPath, gccBinDir } from './build'
-import { DeviceHost } from './deviceHost'
+import { DeviceHost, type HostAction } from './deviceHost'
 
 export type LibraryOptions = {
   /** gcc（MSYS2 UCRT64）の場所 */
@@ -24,6 +24,67 @@ export const libraryTargets = (config: SimConfig): DeviceNode[] =>
   config.nodes.filter(n => n.role === 'target' && !!n.device.library?.path)
 
 /**
+ * デバイスホストを、エンジンのノードの振る舞いにする。
+ * - 開始時に testro2_init、受信時に on_receive、タイマーの時刻に登録された関数を呼ぶ
+ * - 呼び出しの中でライブラリが行った送信・タイマーの登録と取り消しを、呼んだ順にエンジンに反映する
+ * - on_receive の応答は、それらのあとで送信元へ返す
+ */
+export const createLibraryBehavior = (host: DeviceHost, config: SimConfig): NodeBehavior => {
+  const names = new Map(config.nodes.map(n => [n.id, n.name]))
+  /** タイマー ID → エンジンでの取り消し */
+  const timers = new Map<number, Cancel>()
+
+  /** あて先のノード名からノードID を探す。見つからない・同じ名前が複数あるときはエラー */
+  const resolve = (name: string): string => {
+    const ids = config.nodes.filter(n => n.name === name).map(n => n.id)
+    if (ids.length === 0) throw new Error(`あて先「${name}」というノードがありません`)
+    if (ids.length > 1) throw new Error(`あて先「${name}」という名前のノードが複数あります（ノード名を重ならないようにしてください）`)
+    return ids[0]
+  }
+
+  const apply = (ctx: NodeContext, actions: HostAction[]) => {
+    const errors: string[] = []
+    for (const action of actions) {
+      try {
+        switch (action.type) {
+          case 'send':
+            ctx.send(resolve(action.to), action.data)
+            break
+          case 'timerSet': {
+            const fire = async () => {
+              if (!action.repeat) timers.delete(action.id)
+              apply(ctx, (await host.timer(ctx.now, action.id)).actions)
+            }
+            timers.set(action.id, action.repeat ? ctx.every(action.ms, fire) : ctx.after(action.ms, fire))
+            break
+          }
+          case 'timerCancel':
+            timers.get(action.id)?.()
+            timers.delete(action.id)
+            break
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err))
+      }
+    }
+    // 1つの指示が失敗しても残りは反映し、エラーはまとめて通知する
+    if (errors.length > 0) throw new Error(errors.join(' / '))
+  }
+
+  return {
+    start: async ctx => {
+      apply(ctx, (await host.init(ctx.now)).actions)
+    },
+    receive: async (ctx, message) => {
+      const result = await host.receive(ctx.now, names.get(message.from) ?? message.from, message.bytes)
+      apply(ctx, result.actions)
+      if (result.ret > 0) ctx.send(message.from, result.resp)
+      else if (result.ret < 0) throw new Error(`on_receive がエラーを返しました（戻り値 ${result.ret}）`)
+    },
+  }
+}
+
+/**
  * ライブラリを紐付けたノードごとに、デバイスホストをビルドして起動し、エンジンの振る舞いを返す。
  * 1つでも失敗したら、起動済みのものを止めてエラーを投げる（エラーはまとめて1つのメッセージにする）
  * @param onOutput ユーザーのコードの出力（1行ずつ）
@@ -34,7 +95,6 @@ export const startLibraryNodes = async (
   onOutput: (nodeId: string, text: string) => void,
 ): Promise<LibraryNodes> => {
   const targets = libraryTargets(config)
-  const names = new Map(config.nodes.map(n => [n.id, n.name]))
   const hosts: DeviceHost[] = []
   const stopAll = async () => {
     await Promise.all(hosts.map(h => h.quit()))
@@ -62,14 +122,7 @@ export const startLibraryNodes = async (
       })
       hosts.push(host)
       host.on('output', line => onOutput(node.id, line))
-
-      behaviors[node.id] = {
-        receive: async (ctx, message) => {
-          const result = await host.receive(names.get(message.from) ?? message.from, message.bytes)
-          if (result.ret > 0) ctx.send(message.from, result.resp)
-          else if (result.ret < 0) throw new Error(`on_receive がエラーを返しました（戻り値 ${result.ret}）`)
-        },
-      }
+      behaviors[node.id] = createLibraryBehavior(host, config)
     }
   } catch (err) {
     await stopAll()

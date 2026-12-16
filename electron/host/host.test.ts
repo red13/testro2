@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url'
 import { buildDeviceHost, defaultGccPath } from './build'
 import { DeviceHost } from './deviceHost'
 import { createSimHandlers } from '../sim/handlers'
+import { VirtualRunner } from '../sim/virtualRunner'
+import { LogWriter } from '../sim/logWriter'
+import { VirtualEngine } from '../engine/engine'
+import { startLibraryNodes } from './libraryNodes'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
 
 // デバイスホスト（#21）。実際に gcc でユーザーのライブラリ（.a / .so）とリンクして動かす。
@@ -23,7 +27,7 @@ const buildDir = path.join(work, 'build')
 
 /** テスト用のライブラリを .a / .so としてビルドする（1回だけ） */
 const libs = new Map<string, string>()
-const library = (name: 'echo' | 'counter' | 'misbehave' | 'no_entry', kind: 'a' | 'so'): string => {
+const library = (name: 'echo' | 'counter' | 'misbehave' | 'no_entry' | 'periodic' | 'order' | 'badsend' | 'slow', kind: 'a' | 'so'): string => {
   const key = `${name}.${kind}`
   const cached = libs.get(key)
   if (cached) return cached
@@ -65,7 +69,7 @@ suite('デバイスホスト', () => {
   for (const kind of ['a', 'so'] as const) {
     it(`.${kind} をリンクして起動し、on_receive の応答を受け取れる。QUIT で正常終了する`, async () => {
       const host = await startHost(library('echo', kind))
-      const result = await host.receive('Ext', bytes('hello'))
+      const result = await host.receive(0, 'Ext', bytes('hello'))
       expect(result.ret).toBe(5)
       expect(text(result.resp)).toBe('hello')
 
@@ -79,8 +83,8 @@ suite('デバイスホスト', () => {
     const host = await startHost(library('echo', 'a'))
     try {
       const data = new Uint8Array([0x00, 0xff, 0x7e, 0x0a, 0x0d])
-      expect([...(await host.receive('Ext', data)).resp]).toEqual([...data])
-      expect((await host.receive('Ext', new Uint8Array())).ret).toBe(0)
+      expect([...(await host.receive(0, 'Ext', data)).resp]).toEqual([...data])
+      expect((await host.receive(0, 'Ext', new Uint8Array())).ret).toBe(0)
     } finally {
       await host.quit()
     }
@@ -91,7 +95,7 @@ suite('デバイスホスト', () => {
     const lines: string[] = []
     host.on('output', l => lines.push(l))
     try {
-      const result = await host.receive('Ext', bytes('hi'))
+      const result = await host.receive(0, 'Ext', bytes('hi'))
       expect(result.ret).toBe(2)
       expect(text(result.resp)).toBe('ok')
       await new Promise(r => setTimeout(r, 100))
@@ -105,7 +109,7 @@ suite('デバイスホスト', () => {
   it('on_receive が負の値を返したら、その値を受け取れる', async () => {
     const host = await startHost(library('misbehave', 'a'))
     try {
-      expect((await host.receive('Ext', bytes('error'))).ret).toBe(-3)
+      expect((await host.receive(0, 'Ext', bytes('error'))).ret).toBe(-3)
     } finally {
       await host.quit()
     }
@@ -115,10 +119,10 @@ suite('デバイスホスト', () => {
     const host = await startHost(library('misbehave', 'a'))
     const exited = new Promise<{ expected: boolean }>(r => host.once('exit', e => r(e)))
 
-    await expect(host.receive('Ext', bytes('crash'))).rejects.toThrow(/ライブラリのプロセスが終了しました/)
+    await expect(host.receive(0, 'Ext', bytes('crash'))).rejects.toThrow(/ライブラリのプロセスが終了しました/)
     expect((await exited).expected).toBe(false)
     expect(host.running).toBe(false)
-    await expect(host.receive('Ext', bytes('hi'))).rejects.toThrow(/終了しています/)
+    await expect(host.receive(0, 'Ext', bytes('hi'))).rejects.toThrow(/終了しています/)
   })
 
   it('同じライブラリを2台で使っても、static 変数は台ごとに独立している', async () => {
@@ -126,7 +130,7 @@ suite('デバイスホスト', () => {
     const a = await startHost(lib)
     const b = await startHost(lib)
     try {
-      const call = async (h: DeviceHost) => text((await h.receive('Ext', bytes('x'))).resp)
+      const call = async (h: DeviceHost) => text((await h.receive(0, 'Ext', bytes('x'))).resp)
       expect(await call(a)).toBe('Ext:1')
       expect(await call(a)).toBe('Ext:2')
       expect(await call(b)).toBe('Ext:1')
@@ -227,5 +231,146 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
     const { config: cfg } = config(library('echo', 'a'), 'tcp')
     const { sim } = newSim()
     await expect(sim.start(cfg)).rejects.toThrow(/内部キュー方式でだけ動かせます/)
+  })
+})
+
+suite('周期送信・タイマー（#33）', () => {
+  /** 外部の Ext・Other と、ライブラリを紐付けたテスト対象の Dev。Dev からは Ext・Other へ、Ext からは Dev へつなぐ */
+  const config = (lib: string): SimConfig => {
+    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, color: 'primary', role: 'external' })
+    const other = createDeviceNode({ name: 'Other', x: 0, y: 0, color: 'primary', role: 'external' })
+    const dev = createDeviceNode({ name: 'Dev', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    return JSON.parse(JSON.stringify({
+      nodes: [ext, other, dev],
+      connections: [createConnection(ext.id, dev.id), createConnection(dev.id, other.id)],
+    }))
+  }
+
+  /** ライブラリを起動して仮想時間のエンジンで動かす（実時間を待たない）。結果は「vt 種類 送信元->送信先 内容」 */
+  const runVirtual = async (lib: string, until: number, inject?: (engine: VirtualEngine, cfg: SimConfig) => Promise<void>) => {
+    const cfg = config(lib)
+    const names = Object.fromEntries(cfg.nodes.map(n => [n.id, n.name]))
+    const trace: string[] = []
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir }, (nodeId, line) => trace.push(`out ${names[nodeId]}: ${line}`))
+    const engine = new VirtualEngine(cfg, libs.behaviors)
+    const events: SimEvent[] = []
+    engine.on('event', e => {
+      events.push(e)
+      if (e.type === 'sent') trace.push(`${e.vt} sent ${names[e.from]}->${names[e.to]} ${text(e.bytes)}`)
+      if (e.type === 'error') trace.push(`${e.vt} error ${e.message}`)
+    })
+    try {
+      if (inject) await inject(engine, cfg)
+      await engine.runUntil(until)
+    } finally {
+      await libs.stop()
+    }
+    return { trace, events, cfg }
+  }
+
+  it('周期送信するライブラリが、仮想時間に沿って送信する（実時間は待たない）', async () => {
+    const started = performance.now()
+    const { trace } = await runVirtual(library('periodic', 'a'), 60_000) // 仮想時間 60 秒
+    const elapsed = performance.now() - started
+
+    const sends = trace.filter(l => l.includes(' sent '))
+    expect(sends).toHaveLength(600)
+    expect(sends.slice(0, 3)).toEqual(['100 sent Dev->Ext tick 1', '200 sent Dev->Ext tick 2', '300 sent Dev->Ext tick 3'])
+    expect(sends[599]).toBe('60000 sent Dev->Ext tick 600')
+    expect(elapsed).toBeLessThan(30_000)
+  })
+
+  it('周期送信が通信ログに仮想時間（vt）で記録され、2回実行してもログが一致する', async () => {
+    const runWithLog = async () => {
+      const cfg = config(library('periodic', 'so'))
+      const libs = await startLibraryNodes(cfg, { gcc, buildDir }, () => {})
+      const engine = new VirtualEngine(cfg, libs.behaviors)
+      const log = new LogWriter(path.join(work, 'vlogs'), cfg, Date.now(), { virtualTime: true })
+      engine.on('event', e => log.event(e))
+      await engine.runUntil(1000)
+      await libs.stop()
+      log.close(Date.now(), engine.now)
+      return fs.readFileSync(log.filePath, 'utf8').trim().split('\n')
+    }
+    const a = await runWithLog()
+    const b = await runWithLog()
+    const sent = a.map(l => JSON.parse(l)).filter(l => l.type === 'sent')
+    expect(sent.map(l => `${l.vt} ${l.from}->${l.to} ${Buffer.from(l.hex.replace(/ /g, ''), 'hex').toString()}`))
+      .toEqual(Array.from({ length: 10 }, (_, i) => `${(i + 1) * 100} Dev->Ext tick ${i + 1}`))
+    // ノードID はどちらも同じ構成なので異なる。ID を除いて比べる
+    const strip = (lines: string[]) => lines.slice(1).map(l => l.replace(/"connectionId":"[^"]*",?/, ''))
+    expect(strip(b)).toEqual(strip(a))
+  })
+
+  it('受信の中でタイマーを止められる（testro2_cancel）', async () => {
+    const { trace } = await runVirtual(library('periodic', 'a'), 1000, async (engine, cfg) => {
+      await engine.runUntil(350)
+      engine.inject(cfg.nodes[0].id, cfg.nodes[2].id, bytes('stop'))
+    })
+    const ticks = trace.filter(l => l.includes('sent Dev->Ext tick'))
+    expect(ticks).toEqual(['100 sent Dev->Ext tick 1', '200 sent Dev->Ext tick 2', '300 sent Dev->Ext tick 3'])
+  })
+
+  it('送信は呼んだ順、応答はその後。after(0) は同じ時刻の後で、after(50) は 50ms 後に呼ばれ、testro2_now は仮想時間を返す', async () => {
+    const { trace } = await runVirtual(library('order', 'a'), 1000, async (engine, cfg) => {
+      await engine.runUntil(200)
+      engine.inject(cfg.nodes[0].id, cfg.nodes[2].id, bytes('go'))
+    })
+    // 送信の順番（ライブラリの出力は標準エラーで別に届くので、送信とは分けて確かめる）
+    expect(trace.filter(l => l.includes(' sent '))).toEqual([
+      '200 sent Ext->Dev go',
+      '200 sent Dev->Other notify',
+      '200 sent Dev->Ext resp',
+      '200 sent Dev->Ext soon',
+      '250 sent Dev->Ext later',
+    ])
+    expect(trace.filter(l => l.startsWith('out'))).toEqual([
+      'out Dev: receive from Ext at 200',
+      'out Dev: soon at 200',
+      'out Dev: later at 250',
+    ])
+  })
+
+  it('存在しないあて先への送信はエラーになり、ほかの送信は行われる', async () => {
+    const { trace } = await runVirtual(library('badsend', 'a'), 10)
+    expect(trace).toContain('0 error あて先「Nobody」というノードがありません')
+    expect(trace).toContain('0 sent Dev->Ext y')
+  })
+
+  it('testro2_init がないライブラリもビルドでき、動く', async () => {
+    const { trace } = await runVirtual(library('echo', 'so'), 100, async (engine, cfg) => {
+      engine.inject(cfg.nodes[0].id, cfg.nodes[2].id, bytes('hi'))
+    })
+    expect(trace).toEqual(['0 sent Ext->Dev hi', '0 sent Dev->Ext hi'])
+  })
+
+  it('ライブラリの処理が終わるまで（gdb でブレーク中など）仮想時間は進まず、終わったあとも一気には進まない', async () => {
+    const cfg = config(library('slow', 'a'))
+    const lines: { line: string; at: number }[] = []
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir }, (_, line) => lines.push({ line, at: performance.now() }))
+    const runner = new VirtualRunner()
+    const waitFor = async (check: () => boolean) => {
+      const start = Date.now()
+      while (!check()) {
+        if (Date.now() - start > 5000) throw new Error('待ち時間を超えました')
+        await new Promise(r => setTimeout(r, 5))
+      }
+    }
+    try {
+      await runner.start(cfg, libs.behaviors)
+      // 仮想時間 100ms のタイマーで、ライブラリが実時間 400ms 止まる
+      await waitFor(() => lines.some(l => l.line.startsWith('tick start')))
+      await new Promise(r => setTimeout(r, 200))
+      expect(runner.now).toBe(100) // 止まっている間は進まない
+
+      await waitFor(() => lines.some(l => l.line === 'tick end'))
+      await new Promise(r => setTimeout(r, 100))
+      // 止まっていた 400ms 分は飛ばさない（飛ばしていれば 500 を超える）
+      expect(runner.now).toBeLessThan(400)
+      expect(runner.now).toBeGreaterThan(100)
+    } finally {
+      await runner.stop()
+      await libs.stop()
+    }
   })
 })

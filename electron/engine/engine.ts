@@ -17,10 +17,13 @@ export type NodeContext = {
    * 送れるのは、どちら向きでもコネクションがあるノードだけ（受信への応答を返せるように）
    */
   send(to: string, bytes: Uint8Array): void
-  /** delay（ms）後に fn を呼ぶ。0 なら同じ時刻のうちに、いま予約済みの処理のあとで呼ぶ */
-  after(delay: VirtualTime, fn: () => void): Cancel
+  /**
+   * delay（ms）後に fn を呼ぶ。0 なら同じ時刻のうちに、いま予約済みの処理のあとで呼ぶ。
+   * fn が Promise を返したら、終わるまで次のイベントに進まない
+   */
+  after(delay: VirtualTime, fn: () => void | Promise<void>): Cancel
   /** period（ms）ごとに fn を呼ぶ。最初の呼び出しは first（既定は period）後 */
-  every(period: VirtualTime, fn: () => void, options?: { first?: VirtualTime }): Cancel
+  every(period: VirtualTime, fn: () => void | Promise<void>, options?: { first?: VirtualTime }): Cancel
 }
 
 /**

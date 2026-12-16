@@ -78,20 +78,30 @@ export const buildDeviceHost = async (options: BuildOptions): Promise<string> =>
   const exe = path.join(outDir, `host-${safeId}${process.platform === 'win32' ? '.exe' : ''}`)
   const libDir = path.dirname(path.resolve(libraryPath))
 
-  const args = [
+  const args = (withInit: boolean) => [
     '-g', '-O0',
     // gcc の実行時ライブラリを実行ファイルに含め、必要な DLL を減らす
     '-static-libgcc',
+    ...(withInit ? ['-DTESTRO2_HAS_INIT'] : []),
     '-o', exe,
     path.join(srcDir, 'testro2_host.c'),
     path.resolve(libraryPath),
     `-I${srcDir}`,
+    // Windows 以外では、実行時に .so を見つけられるよう場所を埋め込む（Windows は起動時の PATH で探す）
+    ...(isSharedLibrary(libraryPath) && process.platform !== 'win32' ? [`-Wl,-rpath,${libDir}`] : []),
   ]
-  // Windows 以外では、実行時に .so を見つけられるよう場所を埋め込む（Windows は起動時の PATH で探す）
-  if (isSharedLibrary(libraryPath) && process.platform !== 'win32') args.push(`-Wl,-rpath,${libDir}`)
+  const env = envWithPath(gccBinDir(gcc))
 
   try {
-    await run(gcc, args, envWithPath(gccBinDir(gcc)))
+    // testro2_init は任意なので、まずあるものとしてリンクし、ないと分かったら付けずにリンクし直す
+    // （弱いシンボルは .so（DLL）と組み合わせると働かないことがあるため、この方法にしている）
+    try {
+      await run(gcc, args(true), env)
+    } catch (err) {
+      const stderr = (err as { stderr?: string }).stderr ?? ''
+      if (!/testro2_init/.test(stderr) || /on_receive/.test(stderr)) throw err
+      await run(gcc, args(false), env)
+    }
   } catch (err) {
     const e = err as NodeJS.ErrnoException & { stderr?: string; killed?: boolean }
     if (e.code === 'ENOENT') {

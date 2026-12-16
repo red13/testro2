@@ -73,12 +73,23 @@ npm run build
    // 戻り値: >0 = resp に書いた応答のバイト数（送信元へ返す） / 0 = 応答なし / <0 = エラー
    int on_receive(const char *from, const uint8_t *data, size_t len, uint8_t *resp, size_t resp_cap);
    ```
-2. MSYS2 の UCRT64 環境の gcc で `.a` または `.so` にビルドする（[`samples/echo`](samples/echo) を参照）
+   周期処理などは、開始時に呼ばれる `testro2_init`（任意）でタイマーを登録する
+   | 関数 | 内容 |
+   |---|---|
+   | `void testro2_init(void)` | （ライブラリが実装・任意）開始時（仮想時間 0）に1回呼ばれる |
+   | `testro2_every(period_ms, fn)` | period_ms ごとに fn を呼ぶ。タイマー ID を返す |
+   | `testro2_after(delay_ms, fn)` | delay_ms 後に1回だけ fn を呼ぶ |
+   | `testro2_cancel(id)` | タイマーを止める |
+   | `testro2_send(to, data, len)` | ノード名 to へ送る（受信への応答以外の送信） |
+   | `testro2_now()` | 現在の仮想時間（ms） |
+
+   これらは testro2 から呼ばれている間（`on_receive`・`testro2_init`・タイマーの関数の中）だけ使える
+2. MSYS2 の UCRT64 環境の gcc で `.a` または `.so` にビルドする（[`samples/echo`](samples/echo)、周期送信の例は [`samples/periodic`](samples/periodic) を参照）
 3. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」でファイルを選ぶ
 4. gcc が既定の場所（`C:\msys64\ucrt64\bin\gcc.exe`）にない場合は、**Settings** の「ライブラリ」で指定する
 5. コネクションを内部キューにして Start する（ライブラリは内部キュー方式でだけ動く）
 
-- ライブラリは OS のタイマーや sleep を使わないでください（時刻は testro2 が管理します）
+- ライブラリは OS のタイマーや sleep を使わないでください（時刻は testro2 が管理する仮想時間です。ライブラリが処理している間は、gdb でブレークしていても仮想時間は進みません）
 - ビルドに失敗した場合は、gcc のエラーがツールバーに表示されます（マウスを乗せると全文）
 
 ### 構成の保存・読み込み
