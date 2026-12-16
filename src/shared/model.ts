@@ -14,9 +14,27 @@ export type DeviceInfo = {
 }
 
 /** 仮想デバイスを表すノード */
+/**
+ * ノードの役割。
+ * - target: テスト対象。ユーザーのコード（.so）を載せる。シナリオからは直接操作・観測しない
+ * - external: 外部。シナリオから操作（send）・観測（expect）する、システムの境界の外側のデバイス
+ */
+export type NodeRole = 'target' | 'external'
+
+export const NODE_ROLES: readonly NodeRole[] = ['target', 'external']
+
+export const NODE_ROLE_LABEL: Record<NodeRole, string> = {
+  target: 'テスト対象',
+  external: '外部',
+}
+
+/** 役割を書いていない（#34 より前に保存した）ファイルを読み込んだときの役割 */
+export const DEFAULT_NODE_ROLE: NodeRole = 'target'
+
 export type DeviceNode = {
   id: string
   name: string
+  role: NodeRole
   // 以下は表示用
   x: number
   y: number
@@ -25,7 +43,7 @@ export type DeviceNode = {
 }
 
 /** 編集ダイアログで変更できる項目 */
-export type NodeEdit = Pick<DeviceNode, 'name' | 'device'>
+export type NodeEdit = Pick<DeviceNode, 'name' | 'role' | 'device'>
 
 /**
  * 通信方式。
@@ -56,10 +74,11 @@ export const DEFAULT_HOST = '127.0.0.1'
 export const createId = (): string => crypto.randomUUID()
 
 export const createDeviceNode = (
-  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'color'> & { device?: Partial<DeviceInfo> }
+  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'color'> & { role?: NodeRole; device?: Partial<DeviceInfo> }
 ): DeviceNode => ({
   id: createId(),
   name: params.name,
+  role: params.role ?? DEFAULT_NODE_ROLE,
   x: params.x,
   y: params.y,
   color: params.color,
@@ -94,7 +113,7 @@ export type Architecture = SimConfig
 /** 新しく起動したときの構成 */
 export const createDefaultArchitecture = (): Architecture => {
   const nodes = [
-    createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', device: { kind: 'Runner' } }),
+    createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', role: 'external', device: { kind: 'Runner' } }),
     createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
     createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
   ]

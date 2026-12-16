@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import type { DeviceNode, NodeEdit } from '../shared/model'
+import { type DeviceNode, type NodeEdit, type NodeRole, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
 
 const props = defineProps<{ node: DeviceNode }>()
 const emit = defineEmits<{
@@ -10,6 +10,7 @@ const emit = defineEmits<{
 
 // 編集はコピーに対して行い、保存時にだけ反映する
 const name = ref(props.node.name)
+const role = ref<NodeRole>(props.node.role)
 const kind = ref(props.node.device.kind)
 const host = ref(props.node.device.host)
 const port = ref<number | string>(props.node.device.port)
@@ -29,6 +30,7 @@ const save = () => {
   if (errors.value.length > 0) return
   emit('save', {
     name: name.value.trim(),
+    role: role.value,
     device: {
       kind: kind.value.trim(),
       host: host.value.trim(),
@@ -47,6 +49,16 @@ const save = () => {
         <span>名前</span>
         <input v-model="name" autofocus />
       </label>
+      <div class="role-row">
+        <span>役割</span>
+        <label v-for="r in NODE_ROLES" :key="r" class="role-option">
+          <input v-model="role" type="radio" name="role" :value="r" />
+          {{ NODE_ROLE_LABEL[r] }}
+        </label>
+      </div>
+      <p class="role-hint">
+        {{ role === 'target' ? 'ユーザーのコード（.so）を載せるデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
+      </p>
       <label>
         <span>kind</span>
         <input v-model="kind" placeholder="例: ECU, Sensor, Stub" />
@@ -106,6 +118,40 @@ label {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.role-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.role-row > span {
+  width: 56px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.role-option {
+  gap: 4px;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.role-option input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.role-hint {
+  margin: -4px 0 0 68px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 
 label span {
