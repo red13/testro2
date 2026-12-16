@@ -12,6 +12,10 @@
   - ノードの役割は **テスト対象**（ユーザーのコードを載せる）と **外部**（シナリオから操作・観測する、システムの外側のデバイス）。外部のノードは枠が点線
   - ノード同士の接続（コネクション）の追加・削除
   - 構成をプロジェクトファイル（`*.testro.json`）に保存・読み込み
+- **ユーザーのコードを動かす**
+  - テスト対象のノードに、MSYS2（UCRT64）の gcc でビルドした **ライブラリ（`.a` / `.dll`）** を紐付けると、データを受信したときにライブラリの `on_receive` が呼ばれ、その応答が送信元へ返る
+  - Start のたびに、testro2 のデバイスホストとライブラリを gcc でリンクして実行ファイルを作り、ノードごとに別プロセスで動かす（同じライブラリを複数のノードで使っても、変数はノードごとに独立）
+  - ライブラリの `printf` などの出力は通信ログに記録される。ライブラリがクラッシュしても testro2 は止まらない
 - **通信の模擬**
   - コネクションの方式は2種類：**内部キュー**（標準。仮想時間で動き、毎回同じ順序・同じ結果になる）と **TCP**（外部のプロセスや実機との接続用。実時間で動く）
   - Start / Stop でシミュレーションを開始・停止
@@ -23,8 +27,9 @@
 
 ## 必要な環境
 
-- Node.js 18 以上
-- Windows / macOS / Linux
+- Windows（当面のサポート対象）
+- ライブラリを紐付ける場合は [MSYS2](https://www.msys2.org/) の UCRT64 環境の gcc（`pacman -S mingw-w64-ucrt-x86_64-gcc`）
+- 開発する場合は Node.js 18 以上
 
 ## はじめかた
 
@@ -60,6 +65,21 @@ npm run build
    - Ctrl+Enter（Mac は Cmd+Enter）でも送信できる
 7. 画面下部の **Communication Log** で送受信を確認する
 8. **■ Stop** で停止する
+
+### ライブラリ（ユーザーのコード）を紐付ける
+
+1. ライブラリに、受信時に呼ばれる関数 `on_receive` を実装する（形は [`electron/host/testro2.h`](electron/host/testro2.h) を参照）
+   ```c
+   // 戻り値: >0 = resp に書いた応答のバイト数（送信元へ返す） / 0 = 応答なし / <0 = エラー
+   int on_receive(const char *from, const uint8_t *data, size_t len, uint8_t *resp, size_t resp_cap);
+   ```
+2. MSYS2 の UCRT64 環境の gcc で `.a` または `.dll` にビルドする（[`samples/echo`](samples/echo) を参照）
+3. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」でファイルを選ぶ
+4. gcc が既定の場所（`C:\msys64\ucrt64\bin\gcc.exe`）にない場合は、**Settings** の「ライブラリ」で指定する
+5. コネクションを内部キューにして Start する（ライブラリは内部キュー方式でだけ動く）
+
+- ライブラリは OS のタイマーや sleep を使わないでください（時刻は testro2 が管理します）
+- ビルドに失敗した場合は、gcc のエラーがツールバーに表示されます（マウスを乗せると全文）
 
 ### 構成の保存・読み込み
 
@@ -112,12 +132,20 @@ electron/            Electron の main プロセス
   settings.ts        アプリ設定の保存・読み込み
   project/
     store.ts         構成の正本（検証・変更通知・保存・読み込み）
+  engine/
+    engine.ts        仮想時間の実行エンジン
+  host/              デバイスホスト（ユーザーのライブラリを動かす）
+    testro2_host.c   ライブラリとリンクする C のプログラム（testro2 と標準入出力でやり取り）
+    testro2.h        ライブラリが実装する関数の宣言
+    build.ts         gcc でのリンク
+    deviceHost.ts    子プロセスとのやり取り
   sim/               通信の模擬
     device.ts        仮想デバイス（TCP サーバー）
     link.ts          コネクション（TCP クライアント）
     manager.ts       デバイスとコネクションの起動・停止・送受信
     handlers.ts      IPC から呼ばれる処理
     logWriter.ts     通信ログファイルの書き出し
+samples/             ライブラリのサンプル
 src/                 画面（Vue 3）
   components/        画面の部品
   state/             画面の状態（構成・シミュレーション・通信ログ）

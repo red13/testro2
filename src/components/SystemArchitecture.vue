@@ -110,6 +110,9 @@ const saveNodeEdit = (edit: NodeEdit) => {
   editingNodeId.value = null
 }
 
+/** パスの最後の部分（ファイル名） */
+const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
+
 // ツールバーに出すファイル名（未保存の変更があれば * を付ける）
 const fileLabel = computed(() => {
   const name = project.filePath ? project.filePath.split(/[\\/]/).pop() : '無題'
@@ -368,7 +371,7 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
         </div>
       </div>

@@ -14,6 +14,8 @@ type RunnerEvents = {
  * 内部キュー方式のコネクションだけの構成を、仮想時間のエンジンで動かす。
  *
  * 画面から操作する場合に使う。仮想時間は実時間に合わせて進める（1ms = 1ms）。
+ * ただし、ノードの振る舞い（ライブラリなど）が返事をするまでは次に進まないので、
+ * 時間のかかる処理（gdb でのブレークなど）の間は仮想時間が止まる。
  * 時刻ごとの処理順はエンジンが決めるので、同じ操作なら同じ順序で処理される。
  * シナリオ実行のように待たずに進める場合は、エンジンを直接使う。
  */
@@ -21,7 +23,11 @@ export class VirtualRunner extends EventEmitter<RunnerEvents> {
   private engine: VirtualEngine | null = null
   private connections: Connection[] = []
   private timer: ReturnType<typeof setInterval> | null = null
+  /** 実時間の基準。仮想時間が止まっていた間（返事待ち）の分は後ろにずらす */
   private startedAt = 0
+  /** エンジンへの操作は1つずつ順に行う（前の操作が終わってから次へ） */
+  private chain: Promise<void> = Promise.resolve()
+  private advancing = false
 
   get running(): boolean {
     return this.engine !== null
@@ -32,8 +38,8 @@ export class VirtualRunner extends EventEmitter<RunnerEvents> {
     return this.engine?.now ?? 0
   }
 
-  start(config: SimConfig, behaviors: Record<string, NodeBehavior> = {}): void {
-    this.stop()
+  async start(config: SimConfig, behaviors: Record<string, NodeBehavior> = {}): Promise<void> {
+    await this.stop()
     const engine = new VirtualEngine(config, behaviors)
     engine.on('event', e => this.emit('event', e))
     this.engine = engine
@@ -45,51 +51,74 @@ export class VirtualRunner extends EventEmitter<RunnerEvents> {
     }
 
     this.startedAt = performance.now()
-    this.run(0)
+    await this.enqueue(() => this.run(engine, 0))
     this.timer = setInterval(() => this.advance(), TICK_MS)
   }
 
   /** 画面からの送信。現在の仮想時間に送ったものとして、その時刻のうちに処理する */
-  send(connectionId: string, bytes: Uint8Array): void {
+  async send(connectionId: string, bytes: Uint8Array): Promise<void> {
     const engine = this.engine
     if (!engine) throw new Error('シミュレーションが実行中ではありません')
     const connection = this.connections.find(c => c.id === connectionId)
     if (!connection) throw new Error(`コネクションが見つかりません: ${connectionId}`)
 
-    this.advance()
-    engine.inject(connection.from, connection.to, bytes)
-    this.run(engine.now)
+    await this.enqueue(async () => {
+      if (this.engine !== engine) return
+      await this.run(engine, this.target(engine))
+      engine.inject(connection.from, connection.to, bytes)
+      await this.run(engine, engine.now)
+    })
   }
 
-  /** 停止し、停止した時点の仮想時間を返す */
-  stop(): VirtualTime {
+  /** 停止し、停止した時点の仮想時間を返す。処理中の操作が終わるのを待つ */
+  async stop(): Promise<VirtualTime> {
     const engine = this.engine
     if (!engine) return 0
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.engine = null
+    await this.chain
     for (const c of this.connections) {
       this.emit('event', { type: 'linkState', at: Date.now(), vt: engine.now, connectionId: c.id, state: 'closed' })
     }
-    this.engine = null
     this.connections = []
     return engine.now
   }
 
-  /** 実時間の経過に合わせて仮想時間を進める */
+  /** 実時間の経過に合わせて仮想時間を進める（前回の分が終わっていなければ何もしない） */
   private advance() {
     const engine = this.engine
-    if (!engine) return
-    const target = Math.floor(performance.now() - this.startedAt)
-    if (target > engine.now) this.run(target)
+    if (!engine || this.advancing) return
+    this.advancing = true
+    void this.enqueue(async () => {
+      if (this.engine === engine) await this.run(engine, this.target(engine))
+    }).finally(() => {
+      this.advancing = false
+    })
   }
 
-  private run(until: VirtualTime) {
+  /** 実時間から求めた、いま進めるべき仮想時間 */
+  private target(engine: VirtualEngine): VirtualTime {
+    return Math.max(engine.now, Math.floor(performance.now() - this.startedAt))
+  }
+
+  private async run(engine: VirtualEngine, until: VirtualTime) {
+    const before = performance.now()
     try {
-      this.engine?.runUntil(until)
+      await engine.runUntil(until)
     } catch {
       // 同じ時刻での無限往復など、エンジンが止まった場合。エラーはエンジンが通知済みなので、時刻を進めるのをやめる
       if (this.timer) clearInterval(this.timer)
       this.timer = null
     }
+    // 返事待ちで実時間だけが進んだ分は、仮想時間を飛ばさないよう基準をずらす（ブレーク明けに一気に進まないように）
+    const waited = performance.now() - before
+    if (waited > TICK_MS) this.startedAt += waited - TICK_MS
+  }
+
+  private enqueue(op: () => Promise<void>): Promise<void> {
+    const p = this.chain.then(op)
+    this.chain = p.catch(() => {})
+    return p
   }
 }

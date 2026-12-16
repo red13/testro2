@@ -69,6 +69,9 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
       if (!Number.isInteger(device.port) || (device.port as number) < 0 || (device.port as number) > 65535) {
         errors.push(`${at}.device.port は 0〜65535 の整数です`)
       }
+      if (device.library !== undefined && !(isObject(device.library) && isNonEmptyString(device.library.path))) {
+        errors.push(`${at}.device.library.path がありません`)
+      }
     }
     if (errors.length > before || !device) return
 
@@ -80,7 +83,12 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
       x: n.x as number,
       y: n.y as number,
       color: n.color as NodeColor,
-      device: { kind: device.kind as string, host: device.host as string, port: device.port as number },
+      device: {
+        kind: device.kind as string,
+        host: device.host as string,
+        port: device.port as number,
+        ...(isObject(device.library) ? { library: { path: device.library.path as string } } : {}),
+      },
     })
   })
 

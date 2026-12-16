@@ -100,6 +100,24 @@ describe('ノードの役割（テスト対象 / 外部）', () => {
   })
 })
 
+describe('ライブラリの紐付け', () => {
+  it('device.library.path を保存・読み込みでき、空のパスはエラー', () => {
+    const withLib = { nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: 'C:\\work\\libecu.a' } } }], connections: [] }
+    const result = validateArchitecture(withLib)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(parseProjectFile(serializeProject(result.architecture)).nodes[0].device.library).toEqual({ path: 'C:\\work\\libecu.a' })
+    }
+    expect(firstError({ nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: '' } } }], connections: [] }))
+      .toMatch(/library.path がありません/)
+  })
+
+  it('ライブラリを指定していないノードには library が付かない', () => {
+    const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
+    expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)
+  })
+})
+
 describe('parseProjectFile', () => {
   it('serializeProject で書いた内容を読み戻せる', () => {
     const text = serializeProject(sample())

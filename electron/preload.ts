@@ -25,6 +25,7 @@ const settings: SettingsApi = {
   update: patch => ipcRenderer.invoke(SETTINGS_CHANNEL.update, patch),
   chooseLogDir: () => ipcRenderer.invoke(SETTINGS_CHANNEL.chooseLogDir),
   openLogDir: () => ipcRenderer.invoke(SETTINGS_CHANNEL.openLogDir),
+  chooseGcc: () => ipcRenderer.invoke(SETTINGS_CHANNEL.chooseGcc),
 }
 
 contextBridge.exposeInMainWorld('settings', settings)
@@ -38,6 +39,7 @@ const project: ProjectApi = {
   save: () => ipcRenderer.invoke(PROJECT_CHANNEL.save),
   saveAs: () => ipcRenderer.invoke(PROJECT_CHANNEL.saveAs),
   open: () => ipcRenderer.invoke(PROJECT_CHANNEL.open),
+  chooseLibrary: current => ipcRenderer.invoke(PROJECT_CHANNEL.chooseLibrary, current),
   onChanged: callback => {
     const listener = (_: IpcRendererEvent, snapshot: ProjectSnapshot) => callback(snapshot)
     ipcRenderer.on(PROJECT_CHANNEL.changed, listener)

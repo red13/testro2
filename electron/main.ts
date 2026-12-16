@@ -6,6 +6,7 @@ import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
+import { defaultGccPath } from './host/build'
 import type { ProjectSnapshot } from '../src/shared/model'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -166,6 +167,19 @@ ipcMain.handle(PROJECT_CHANNEL.open, async () => {
   // 読めない・不正なファイルならエラーを返す（現在の構成は変わらない）
   return { canceled: false, snapshot: project.openFrom(file) }
 })
+ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
+  const options: OpenDialogOptions = {
+    title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）',
+    defaultPath: typeof current === 'string' && current ? current : app.getPath('documents'),
+    filters: [
+      { name: 'ライブラリ (*.a, *.dll)', extensions: ['a', 'dll'] },
+      { name: 'すべてのファイル', extensions: ['*'] },
+    ],
+    properties: ['openFile'],
+  }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
 
 // ---- 設定 ----
 const settings = createSettingsStore(path.join(app.getPath('userData'), 'settings.json'))
@@ -173,10 +187,25 @@ const defaultLogDir = () => path.join(app.getPath('userData'), 'logs')
 /** 通信ログの保存先（設定が空なら既定のフォルダ） */
 const logDir = () => settings.get().log.dir || defaultLogDir()
 
-ipcMain.handle(SETTINGS_CHANNEL.get, () => ({ settings: settings.get(), defaultLogDir: defaultLogDir() }))
+/** ライブラリのリンクに使う gcc（設定が空なら既定の MSYS2 UCRT64 の gcc） */
+const gccPath = () => settings.get().library.gccPath || defaultGccPath()
+
+ipcMain.handle(SETTINGS_CHANNEL.get, () => ({ settings: settings.get(), defaultLogDir: defaultLogDir(), defaultGccPath: defaultGccPath() }))
 ipcMain.handle(SETTINGS_CHANNEL.update, (_, patch) => settings.update(patch))
 ipcMain.handle(SETTINGS_CHANNEL.chooseLogDir, async () => {
   const options: OpenDialogOptions = { title: '通信ログの保存先', defaultPath: logDir(), properties: ['openDirectory', 'createDirectory'] }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return result.canceled ? null : result.filePaths[0] ?? null
+})
+ipcMain.handle(SETTINGS_CHANNEL.chooseGcc, async () => {
+  const options: OpenDialogOptions = {
+    title: 'gcc を選ぶ（MSYS2 UCRT64 の ucrt64\\bin\\gcc.exe）',
+    defaultPath: gccPath(),
+    filters: process.platform === 'win32'
+      ? [{ name: 'gcc (gcc.exe)', extensions: ['exe'] }, { name: 'すべてのファイル', extensions: ['*'] }]
+      : [{ name: 'すべてのファイル', extensions: ['*'] }],
+    properties: ['openFile'],
+  }
   const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   return result.canceled ? null : result.filePaths[0] ?? null
 })
@@ -192,6 +221,8 @@ const sim = createSimHandlers(event => {
 }, {
   // 通信ログは設定が ON のときだけファイルに出力する
   logDir: () => (settings.get().log.enabled ? logDir() : null),
+  // ライブラリはデバイスホストとリンクし、実行ファイルをアプリのデータフォルダに置く
+  library: () => ({ gcc: gccPath(), buildDir: path.join(app.getPath('userData'), 'host-build') }),
 })
 
 // ---- デバイス間通信シミュレーション ----

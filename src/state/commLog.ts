@@ -6,7 +6,7 @@ import { onSimEvent } from './simulation'
 export type LogEntry = {
   id: number
   at: number
-  kind: 'sent' | 'received' | 'linkState' | 'error'
+  kind: 'sent' | 'received' | 'linkState' | 'error' | 'output'
   /** 送信元・送信先の表示名（記録した時点の名前） */
   fromName: string
   toName: string
@@ -50,6 +50,8 @@ const toEntry = (e: SimEvent): Omit<LogEntry, 'id'> => {
     }
     case 'error':
       return { at: e.at, kind: 'error', fromName: e.nodeId ? nodeName(e.nodeId) : '', toName: '', connectionId: null, bytes: null, message: e.message }
+    case 'output':
+      return { at: e.at, kind: 'output', fromName: nodeName(e.nodeId), toName: '', connectionId: null, bytes: null, message: e.text }
   }
 }
 

@@ -50,13 +50,13 @@ const describeEvent = (e: SimEvent): string => {
 }
 
 describe('VirtualEngine', () => {
-  it('周期送信を含む構成を、実時間を待たずに指定した仮想時間まで実行できる', () => {
+  it('周期送信を含む構成を、実時間を待たずに指定した仮想時間まで実行できる', async () => {
     const engine = new VirtualEngine(config, behaviors())
     const events: SimEvent[] = []
     engine.on('event', e => events.push(e))
 
     const started = performance.now()
-    const result = engine.runUntil(10 * 60 * 1000) // 仮想時間 10 分
+    const result = await engine.runUntil(10 * 60 * 1000) // 仮想時間 10 分
     const elapsed = performance.now() - started
 
     expect(result.now).toBe(600_000)
@@ -66,13 +66,13 @@ describe('VirtualEngine', () => {
     expect(events.filter(e => e.type === 'error')).toHaveLength(0)
   })
 
-  it('処理順が決まっている（同じ時刻は予約順、受信への応答はその時刻のうちに処理）', () => {
+  it('処理順が決まっている（同じ時刻は予約順、受信への応答はその時刻のうちに処理）', async () => {
     const engine = new VirtualEngine(config, behaviors())
     const trace: string[] = []
     engine.on('event', e => trace.push(describeEvent(e)))
     engine.on('settled', ({ time }) => trace.push(`${time} settled`))
 
-    engine.runUntil(500)
+    await engine.runUntil(500)
 
     // 処理順を変えるとここが変わる（決定性の要なので、順序そのものを固定して確かめる）
     expect(trace.filter(l => /^(100|250|500) /.test(l))).toEqual([
@@ -95,13 +95,13 @@ describe('VirtualEngine', () => {
     ])
   })
 
-  it('settled は時刻ごとに1回、その時刻のイベントがすべて終わってから通知される', () => {
+  it('settled は時刻ごとに1回、その時刻のイベントがすべて終わってから通知される', async () => {
     const engine = new VirtualEngine(config, behaviors())
     const trace: { time: number; settled: boolean }[] = []
     engine.on('event', e => trace.push({ time: e.vt!, settled: false }))
     engine.on('settled', ({ time }) => trace.push({ time, settled: true }))
 
-    engine.runUntil(500)
+    await engine.runUntil(500)
 
     const settledTimes = trace.filter(t => t.settled).map(t => t.time)
     expect(settledTimes).toEqual([0, 100, 200, 250, 300, 400, 500])
@@ -111,19 +111,19 @@ describe('VirtualEngine', () => {
     }
   })
 
-  it('同じ入力で2回実行すると、通信ログの内容と順序が一致する（1行目の実行日時を除く）', () => {
+  it('同じ入力で2回実行すると、通信ログの内容と順序が一致する（1行目の実行日時を除く）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-vt-'))
-    const run = (startedAt: number) => {
+    const run = async (startedAt: number) => {
       const engine = new VirtualEngine(config, behaviors())
       const log = new LogWriter(dir, config, startedAt, { virtualTime: true })
       engine.on('event', e => log.event(e))
-      engine.runUntil(60_000)
+      await engine.runUntil(60_000)
       log.close(Date.now(), engine.now)
       return fs.readFileSync(log.filePath, 'utf8').trim().split('\n')
     }
 
-    const first = run(Date.now())
-    const second = run(Date.now() + 5000) // 別の日時に実行したことにする
+    const first = await run(Date.now())
+    const second = await run(Date.now() + 5000) // 別の日時に実行したことにする
 
     expect(first.length).toBeGreaterThan(1000)
     expect(second.slice(1)).toEqual(first.slice(1))
@@ -133,7 +133,7 @@ describe('VirtualEngine', () => {
     expect(first.slice(1).every(line => !('at' in JSON.parse(line)))).toBe(true)
   })
 
-  it('同じ時刻のうちにメッセージが無限に往復したら、検出して止める', () => {
+  it('同じ時刻のうちにメッセージが無限に往復したら、検出して止める', async () => {
     const ping: SimConfig = { nodes: [node('a', 'A'), node('b', 'B')], connections: [conn('c', 'a', 'b')] }
     const engine = new VirtualEngine(ping, {
       a: { start: ctx => ctx.send('b', enc('x')), receive: (ctx, m) => ctx.send(m.from, m.bytes) },
@@ -142,11 +142,11 @@ describe('VirtualEngine', () => {
     const errors: string[] = []
     engine.on('event', e => { if (e.type === 'error') errors.push(e.message) })
 
-    expect(() => engine.runUntil(10)).toThrow(/無限に往復/)
+    await expect(engine.runUntil(10)).rejects.toThrow(/無限に往復/)
     expect(errors).toHaveLength(1)
   })
 
-  it('コネクションのない相手への送信・振る舞いの例外は、エラーとして通知して実行を続ける', () => {
+  it('コネクションのない相手への送信・振る舞いの例外は、エラーとして通知して実行を続ける', async () => {
     const cfg: SimConfig = { nodes: [node('a', 'A'), node('b', 'B'), node('z', 'Z')], connections: [conn('c', 'a', 'b')] }
     let ticks = 0
     const engine = new VirtualEngine(cfg, {
@@ -161,7 +161,7 @@ describe('VirtualEngine', () => {
     const events: SimEvent[] = []
     engine.on('event', e => events.push(e))
 
-    engine.runUntil(50)
+    await engine.runUntil(50)
 
     expect(events.filter(e => e.type === 'error').map(e => (e as { message: string }).message))
       .toEqual(['A から Z へのコネクションがありません', 'boom'])
@@ -169,7 +169,7 @@ describe('VirtualEngine', () => {
     expect(ticks).toBe(5)
   })
 
-  it('every と after は取り消せる', () => {
+  it('every と after は取り消せる', async () => {
     const cfg: SimConfig = { nodes: [node('a', 'A')], connections: [] }
     let ticks = 0
     let afterCalled = false
@@ -186,39 +186,75 @@ describe('VirtualEngine', () => {
       },
     })
 
-    engine.runUntil(1000)
+    await engine.runUntil(1000)
 
     expect(ticks).toBe(3)
     expect(afterCalled).toBe(false)
   })
 
-  it('stopWhen で settled の時点で止め、続きから再開できる', () => {
+  it('stopWhen で settled の時点で止め、続きから再開できる', async () => {
     const engine = new VirtualEngine(config, behaviors())
 
-    const first = engine.runUntil(10_000, { stopWhen: time => time >= 300 })
+    const first = await engine.runUntil(10_000, { stopWhen: time => time >= 300 })
     expect(first).toEqual({ now: 300, stopped: true })
 
-    const rest = engine.runUntil(1000)
+    const rest = await engine.runUntil(1000)
     expect(rest).toEqual({ now: 1000, stopped: false })
   })
 
-  it('イベントがなくても時刻は終了時刻まで進み、過去には戻れない', () => {
+  it('イベントがなくても時刻は終了時刻まで進み、過去には戻れない', async () => {
     const engine = new VirtualEngine({ nodes: [node('a', 'A')], connections: [] }, {})
 
-    expect(engine.runUntil(1000).now).toBe(1000)
-    expect(engine.runFor(500).now).toBe(1500)
-    expect(() => engine.runUntil(100)).toThrow(/より前/)
-    expect(() => engine.runFor(1.5)).toThrow(/整数/)
+    expect((await engine.runUntil(1000)).now).toBe(1000)
+    expect((await engine.runFor(500)).now).toBe(1500)
+    await expect(engine.runUntil(100)).rejects.toThrow(/より前/)
+    await expect(engine.runFor(1.5)).rejects.toThrow(/整数/)
   })
 
-  it('振る舞いの中での不正な時刻の指定は、エラーとして通知される', () => {
+  it('振る舞いが Promise を返したら、終わるまで次のイベントに進まない（別プロセスの返事を待つ）', async () => {
+    const cfg: SimConfig = { nodes: [node('a', 'A'), node('b', 'B')], connections: [conn('c', 'a', 'b')] }
+    const trace: string[] = []
+    const engine = new VirtualEngine(cfg, {
+      a: {
+        start: ctx => {
+          ctx.send('b', enc('1'))
+          ctx.send('b', enc('2'))
+        },
+        receive: (_, m) => { trace.push(`A received ${dec(m.bytes)}`) },
+      },
+      b: {
+        // ライブラリ（別プロセス）の呼び出しを想定して、実際に少し待ってから応答する
+        receive: async (ctx, m) => {
+          trace.push(`B start ${dec(m.bytes)}`)
+          await new Promise(r => setTimeout(r, 20))
+          trace.push(`B end ${dec(m.bytes)}`)
+          ctx.send(m.from, enc(`ack${dec(m.bytes)}`))
+        },
+      },
+    })
+
+    await engine.runUntil(0)
+
+    expect(trace).toEqual(['B start 1', 'B end 1', 'B start 2', 'B end 2', 'A received ack1', 'A received ack2'])
+  })
+
+  it('実行中に、もう1つ実行を始めることはできない', async () => {
+    const engine = new VirtualEngine({ nodes: [node('a', 'A')], connections: [] }, {
+      a: { start: () => new Promise(r => setTimeout(r, 30)) },
+    })
+    const first = engine.runUntil(10)
+    await expect(engine.runUntil(20)).rejects.toThrow(/前の実行が終わる前/)
+    expect((await first).now).toBe(10)
+  })
+
+  it('振る舞いの中での不正な時刻の指定は、エラーとして通知される', async () => {
     const engine = new VirtualEngine({ nodes: [node('a', 'A')], connections: [] }, {
       a: { start: ctx => { ctx.every(0, () => {}) } },
     })
     const errors: string[] = []
     engine.on('event', e => { if (e.type === 'error') errors.push(e.message) })
 
-    engine.runUntil(1)
+    await engine.runUntil(1)
 
     expect(errors[0]).toMatch(/周期 は 1 以上の整数/)
   })
