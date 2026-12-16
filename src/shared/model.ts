@@ -71,10 +71,26 @@ export const createConnection = (from: string, to: string): Connection => ({
 /** コネクションの状態 */
 export type LinkState = 'connecting' | 'open' | 'closed' | 'error'
 
-/** シミュレーション開始時に渡す構成 */
+/** 構成（ノードとコネクション）。シミュレーションはこの構成で動く */
 export type SimConfig = {
   nodes: DeviceNode[]
   connections: Connection[]
+}
+
+/** 構成。保存・読み込みや画面との受け渡しで使う（SimConfig と同じ形） */
+export type Architecture = SimConfig
+
+/** 新しく起動したときの構成 */
+export const createDefaultArchitecture = (): Architecture => {
+  const nodes = [
+    createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', device: { kind: 'Runner' } }),
+    createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
+    createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
+  ]
+  return {
+    nodes,
+    connections: [createConnection(nodes[0].id, nodes[1].id), createConnection(nodes[1].id, nodes[2].id)],
+  }
 }
 
 /** 送信データ。テキスト（UTF-8）か HEX（例: '01 02 FF'）のどちらか */
@@ -93,8 +109,11 @@ export type SimEvent = (
 
 /** preload が window.sim として公開する API */
 export type SimApi = {
-  /** 開始し、ノードID → 実ポート の対応と、通信ログのファイルパス（出力しない設定なら null）を返す */
-  start(config: SimConfig): Promise<{ ports: Record<string, number>; logFile: string | null }>
+  /**
+   * main が持つ現在の構成で開始し、ノードID → 実ポート の対応と、
+   * 通信ログのファイルパス（出力しない設定なら null）を返す
+   */
+  start(): Promise<{ ports: Record<string, number>; logFile: string | null }>
   stop(): Promise<void>
   send(connectionId: string, data: SendData): Promise<void>
   /** イベントを購読する。戻り値の関数で購読解除 */
@@ -126,4 +145,36 @@ export type SettingsApi = {
   chooseLogDir(): Promise<string | null>
   /** 通信ログの保存先フォルダを OS のファイルマネージャで開く */
   openLogDir(): Promise<void>
+}
+
+// ---- プロジェクト（構成の保存・読み込み） ----
+
+/** main が持つ構成の状態 */
+export type ProjectSnapshot = {
+  architecture: Architecture
+  /** 保存先・読み込み元のファイル。まだ保存していなければ null */
+  filePath: string | null
+  /** 最後に保存・読み込みしてから変更があるか */
+  dirty: boolean
+  /** 構成が変わるたびに増える番号 */
+  revision: number
+  /** シミュレーション実行中で、構成を変更できない */
+  locked: boolean
+}
+
+/** 保存・読み込みの結果。canceled はダイアログでキャンセルされた */
+export type ProjectFileResult = { canceled: boolean; snapshot: ProjectSnapshot }
+
+/** preload が window.project として公開する API */
+export type ProjectApi = {
+  get(): Promise<ProjectSnapshot>
+  /** 構成全体を置き換える。検証に通らなければエラー */
+  update(architecture: Architecture): Promise<ProjectSnapshot>
+  /** 現在のファイルに保存する。まだファイルがなければ保存先を選ぶ */
+  save(): Promise<ProjectFileResult>
+  saveAs(): Promise<ProjectFileResult>
+  /** ファイルを選んで読み込む。未保存の変更があれば確認する */
+  open(): Promise<ProjectFileResult>
+  /** main で構成や状態が変わったら呼ばれる。戻り値で購読解除 */
+  onChanged(callback: (snapshot: ProjectSnapshot) => void): () => void
 }

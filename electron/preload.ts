@@ -1,12 +1,11 @@
 import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
-import type { SettingsApi, SimApi, SimEvent } from '../src/shared/model'
-import { SIM_CHANNEL, SETTINGS_CHANNEL } from './sim/channels'
+import type { ProjectApi, ProjectSnapshot, SettingsApi, SimApi, SimEvent } from '../src/shared/model'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL } from './sim/channels'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
 const sim: SimApi = {
-  // 引数は contextBridge を通った時点でコピー済み。Vue のリアクティブな値（Proxy）は
-  // contextBridge を通れないので、呼び出す側（renderer）でプレーンにしてから渡すこと
-  start: config => ipcRenderer.invoke(SIM_CHANNEL.start, config),
+  // 構成は main が持っているので、画面からは渡さない
+  start: () => ipcRenderer.invoke(SIM_CHANNEL.start),
   stop: () => ipcRenderer.invoke(SIM_CHANNEL.stop),
   send: (connectionId, data) => ipcRenderer.invoke(SIM_CHANNEL.send, connectionId, data),
   onEvent: callback => {
@@ -29,3 +28,23 @@ const settings: SettingsApi = {
 }
 
 contextBridge.exposeInMainWorld('settings', settings)
+
+// --------- プロジェクト（構成） ---------
+const project: ProjectApi = {
+  get: () => ipcRenderer.invoke(PROJECT_CHANNEL.get),
+  // 引数は contextBridge を通った時点でコピー済み。Vue のリアクティブな値（Proxy）は
+  // contextBridge を通れないので、呼び出す側（renderer）でプレーンにしてから渡すこと
+  update: architecture => ipcRenderer.invoke(PROJECT_CHANNEL.update, architecture),
+  save: () => ipcRenderer.invoke(PROJECT_CHANNEL.save),
+  saveAs: () => ipcRenderer.invoke(PROJECT_CHANNEL.saveAs),
+  open: () => ipcRenderer.invoke(PROJECT_CHANNEL.open),
+  onChanged: callback => {
+    const listener = (_: IpcRendererEvent, snapshot: ProjectSnapshot) => callback(snapshot)
+    ipcRenderer.on(PROJECT_CHANNEL.changed, listener)
+    return () => {
+      ipcRenderer.off(PROJECT_CHANNEL.changed, listener)
+    }
+  },
+}
+
+contextBridge.exposeInMainWorld('project', project)
