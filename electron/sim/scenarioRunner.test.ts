@@ -169,6 +169,51 @@ describe('runScenario', () => {
     expect(ng.steps[1].actual?.map(m => m.diff)).toEqual([['$.status: 期待値 "idle" / 実際の値 "running"']])
   })
 
+  describe('expect_none（#36）', () => {
+    it('範囲内に該当する受信がなければ成功（範囲の終わりまで進める）', async () => {
+      const result = await run({
+        when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+        then: [{ expect: { to: 'ctrl', text: 'PONG' } }, { expect_none: { to: 'alarm' } }],
+      })
+      expect(result.outcome).toBe('passed')
+      expect(result.steps[2]).toMatchObject({ label: 'expect_none → alarm', status: 'passed', startVt: 0, endVt: 1000 })
+    })
+
+    it('範囲内に該当する受信があれば失敗し、届いた受信を表示する', async () => {
+      const result = await run({
+        when: [{ send: { from: 'ctrl', to: 'gw', text: 'ALARM' } }],
+        then: [{ expect_none: { from: 'gw', to: 'alarm' } }],
+      })
+      expect(result.outcome).toBe('failed')
+      expect(result.steps[1]).toMatchObject({
+        status: 'failed',
+        endVt: 0,
+        expected: '届かないこと: gw → alarm （データは問わない）',
+        actual: [{ vt: 0, from: 'gw', to: 'alarm', bytes: Array.from(utf8('FIRE')) }],
+      })
+      expect(result.steps[1].message).toMatch(/来ないはずの受信が alarm に届きました/)
+    })
+
+    it('遅れて届いても範囲内なら失敗、範囲を過ぎてからなら成功', async () => {
+      const late = (text: string) => run({
+        when: [{ send: { from: 'ctrl', to: 'gw', text } }],
+        then: [{ expect_none: { to: 'ctrl', text: 'LATE' } }],
+      })
+      const inRange = await late('DELAY')
+      expect(inRange.outcome).toBe('failed')
+      expect(inRange.steps[1].endVt).toBe(300)
+      expect((await late('SLOW')).outcome).toBe('passed')
+    })
+
+    it('データの条件に合わない受信は数えない。受信を使わないので、後の expect はそれを見られる', async () => {
+      const result = await run({
+        when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+        then: [{ expect_none: { to: 'ctrl', text: 'ERROR' } }, { expect: { to: 'ctrl', text: 'PONG' } }],
+      })
+      expect(result.outcome).toBe('passed')
+    })
+  })
+
   it('進捗を、ステップの状態が変わるたびに通知する', async () => {
     const progress: ScenarioRunResult[] = []
     await run({
