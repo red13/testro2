@@ -442,4 +442,102 @@ export type ScenarioApi = {
   create(name: string): Promise<string>
   /** 確認してから削除する。削除したら true */
   remove(file: string): Promise<boolean>
+  /** 保存済みのシナリオを実行し、終わったら結果を返す。途中経過は onProgress で届く */
+  run(file: string): Promise<ScenarioRunResult>
+  /** 実行中のシナリオを中断する */
+  cancel(): Promise<void>
+  /** 実行の進捗を購読する。戻り値で購読解除 */
+  onProgress(listener: (result: ScenarioRunResult) => void): () => void
+}
+
+// ---- 実行（#23） ----
+
+/**
+ * within / until を書かなかったときの判定範囲（仮想時間、ms）。
+ * 「数周期分」にするかどうかは #43 で決める。それまでは固定の値を使う
+ */
+export const DEFAULT_RANGE_MS = 1000
+
+export type StepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
+
+/** 判定に使った（または範囲内に届いた）受信。ノードは名前 */
+export type ObservedMessage = { vt: number; from: string; to: string; bytes: number[] }
+
+export type StepResult = {
+  section: ScenarioSection
+  /** 区切りの中での番号（0 始まり） */
+  index: number
+  /** 画面に出すステップの要約（例 send ctrl → gw text "PING"） */
+  label: string
+  status: StepStatus
+  /** ステップを始めた・終えた仮想時間（ms） */
+  startVt?: number
+  endVt?: number
+  /** 失敗の理由 */
+  message?: string
+  /** 期待した内容（失敗時の表示用） */
+  expected?: string
+  /** 範囲内に届いた、比較の対象になった受信（失敗時の表示用） */
+  actual?: ObservedMessage[]
+}
+
+/**
+ * シナリオの結果
+ * - passed: すべてのステップが成功
+ * - failed: then / when のステップが失敗（要求の不合格）
+ * - cancelled: 途中で中断した
+ * - error: 実行できなかった（ビルドの失敗、無限往復など）
+ */
+export type ScenarioOutcome = 'running' | 'passed' | 'failed' | 'cancelled' | 'error'
+
+export type ScenarioRunResult = {
+  file: string
+  id: string
+  name: string
+  req: string[]
+  outcome: ScenarioOutcome
+  /** 実時間（epoch ms） */
+  startedAt: number
+  finishedAt?: number
+  /** 終えた時点の仮想時間（ms） */
+  vt: number
+  steps: StepResult[]
+  /** outcome が error のときの理由 */
+  error?: string
+  /** この実行の通信ログファイル（出力しない設定なら null） */
+  logFile: string | null
+}
+
+export const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
+  running: '実行中',
+  passed: '成功',
+  failed: '失敗',
+  cancelled: '中断',
+  error: 'エラー',
+}
+
+/** 受信したバイト列を、表示用の文字列にする（UTF-8 の文字として読めればテキスト、読めなければ16進） */
+export const formatBytes = (bytes: ArrayLike<number>): string => {
+  const data = Uint8Array.from(bytes as ArrayLike<number>)
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+    // eslint-disable-next-line no-control-regex
+    if (!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return JSON.stringify(text)
+  } catch {
+    // 16進で出す
+  }
+  return Array.from(data, b => b.toString(16).padStart(2, '0')).join(' ')
+}
+
+export const describeData = (spec: DataSpec): string => {
+  if ('bytes' in spec) return `bytes "${spec.bytes}"`
+  if ('text' in spec) return `text ${JSON.stringify(spec.text)}`
+  return `json ${JSON.stringify(spec.json)}`
+}
+
+/** ステップの要約（画面・結果ファイル用） */
+export const describeStep = (step: ScenarioStep): string => {
+  const route = step.op === 'send' || step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`
+  const data = step.data ? ` ${describeData(step.data)}` : ''
+  return `${step.op} ${route}${data}`
 }

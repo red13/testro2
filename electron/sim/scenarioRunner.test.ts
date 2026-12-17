@@ -1,0 +1,252 @@
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { VirtualEngine, type NodeBehavior } from '../engine/engine'
+import { runScenario } from './scenarioRunner'
+import { createSimHandlers } from './handlers'
+import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
+import { type Scenario, type ScenarioRunResult, validateScenario } from '../../src/shared/scenario'
+
+// シナリオの実行（#23）。ライブラリの代わりに JavaScript の振る舞いで、仮想時間のエンジンを動かす
+
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const utf8 = (s: string) => new TextEncoder().encode(s)
+
+/** ctrl（外部）— gw（テスト対象）— alarm（外部） */
+const system = () => {
+  const ctrl = createDeviceNode({ name: 'ctrl', x: 0, y: 0, color: 'primary', role: 'external' })
+  const gw = createDeviceNode({ name: 'gw', x: 0, y: 0, color: 'accent', role: 'target' })
+  const alarm = createDeviceNode({ name: 'alarm', x: 0, y: 0, color: 'primary', role: 'external' })
+  const config: SimConfig = JSON.parse(JSON.stringify({
+    nodes: [ctrl, gw, alarm],
+    connections: [createConnection(ctrl.id, gw.id), createConnection(gw.id, alarm.id)],
+  }))
+  return { config, ctrl: config.nodes[0].id, gw: config.nodes[1].id, alarm: config.nodes[2].id }
+}
+
+/**
+ * gw の振る舞い：PING には PONG、DELAY には 300ms 後・SLOW には 1500ms 後に LATE、ALARM には alarm へ通知、
+ * LOOP には ctrl との無限往復（同じ時刻）を起こす
+ */
+const gwBehavior = (ids: ReturnType<typeof system>): NodeBehavior => ({
+  receive(ctx, m) {
+    const t = text(m.bytes)
+    if (t === 'PING') ctx.send(m.from, utf8('PONG'))
+    if (t === 'DELAY') ctx.after(300, () => ctx.send(m.from, utf8('LATE')))
+    if (t === 'SLOW') ctx.after(1500, () => ctx.send(m.from, utf8('LATE')))
+    if (t === 'ALARM') ctx.send(ids.alarm, utf8('FIRE'))
+    if (t === 'LOOP') ctx.send(m.from, utf8('LOOP'))
+  },
+})
+
+/** ctrl の振る舞い（LOOP を送り返して無限往復にする） */
+const ctrlBehavior: NodeBehavior = {
+  receive(ctx, m) {
+    if (text(m.bytes) === 'LOOP') ctx.send(m.from, utf8('LOOP'))
+  },
+}
+
+const scenarioOf = (config: SimConfig, steps: { when: unknown[]; then: unknown[]; given?: unknown[] }): Scenario => {
+  const { scenario, issues } = validateScenario({ version: 1, id: 'id-1', name: 'テスト', req: ['REQ-1'], ...steps }, config)
+  expect(issues).toEqual([])
+  return scenario!
+}
+
+type RunOptions = { signal?: AbortSignal; onProgress?: (r: ScenarioRunResult) => void; ctrl?: NodeBehavior }
+const run = async (steps: { when: unknown[]; then: unknown[]; given?: unknown[] }, options: RunOptions = {}) => {
+  const ids = system()
+  const engine = new VirtualEngine(ids.config, { [ids.gw]: gwBehavior(ids), ...(options.ctrl ? { [ids.ctrl]: options.ctrl } : {}) })
+  return runScenario(engine, ids.config, scenarioOf(ids.config, steps), {
+    file: 'a.yaml',
+    logFile: null,
+    signal: options.signal,
+    onProgress: options.onProgress,
+  })
+}
+
+describe('runScenario', () => {
+  it('PING / PONG のシナリオは、すべてのステップが成功して「成功」になる', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { from: 'gw', to: 'ctrl', text: 'PONG' } }],
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.steps.map(s => [s.section, s.label, s.status])).toEqual([
+      ['when', 'send ctrl → gw text "PING"', 'passed'],
+      ['then', 'expect gw → ctrl text "PONG"', 'passed'],
+    ])
+    expect(result).toMatchObject({ file: 'a.yaml', id: 'id-1', name: 'テスト', req: ['REQ-1'] })
+  })
+
+  it('期待値を変えると、そのステップが失敗し、期待値と実際の値が残る。残りは実行しない', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [
+        { expect: { from: 'gw', to: 'ctrl', text: 'PONG!' } },
+        { expect: { to: 'ctrl' } },
+      ],
+    })
+    expect(result.outcome).toBe('failed')
+    const [, failed, skipped] = result.steps
+    expect(failed.status).toBe('failed')
+    expect(failed.expected).toBe('gw → ctrl text "PONG!"')
+    expect(failed.actual).toEqual([{ vt: 0, from: 'gw', to: 'ctrl', bytes: Array.from(utf8('PONG')) }])
+    expect(failed.message).toMatch(/1000ms 以内に/)
+    // 範囲の終わりまで待ってから失敗にする
+    expect(failed.endVt).toBe(1000)
+    expect(skipped.status).toBe('skipped')
+  })
+
+  it('遅れて届く受信は、時刻を進めて待つ（待つのは仮想時間だけ）', async () => {
+    const started = Date.now()
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'DELAY' } }],
+      then: [{ expect: { from: 'gw', to: 'ctrl', text: 'LATE' } }],
+    })
+    expect(result.outcome).toBe('passed')
+    expect(result.steps[1]).toMatchObject({ startVt: 0, endVt: 300 })
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it('範囲を過ぎてから届く受信では失敗する', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'SLOW' } }],
+      then: [{ expect: { to: 'ctrl', text: 'LATE' } }],
+    })
+    expect(result.outcome).toBe('failed')
+    expect(result.steps[1]).toMatchObject({ status: 'failed', endVt: 1000, actual: [] })
+  })
+
+  it('受信は書いた順に使う。前の expect で使った受信より後のものだけを見る', async () => {
+    const ok = await run({
+      when: [
+        { send: { from: 'ctrl', to: 'gw', text: 'PING' } },
+        { send: { from: 'ctrl', to: 'gw', text: 'ALARM' } },
+      ],
+      then: [
+        { expect: { to: 'ctrl', text: 'PONG' } },
+        { expect: { from: 'gw', to: 'alarm', text: 'FIRE' } },
+      ],
+    })
+    expect(ok.outcome).toBe('passed')
+
+    // PONG は1回しか届かないので、2回目の expect は失敗する
+    const twice = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'ctrl', text: 'PONG' } }, { expect: { to: 'ctrl', text: 'PONG' } }],
+    })
+    expect(twice.outcome).toBe('failed')
+    expect(twice.steps[2].status).toBe('failed')
+  })
+
+  it('データを書かない expect は、to に届いた受信なら何でもよい', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'ALARM' } }],
+      then: [{ expect: { to: 'alarm' } }],
+    })
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('bytes の ** で1バイトを問わない', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', bytes: '50 49 4e 47' } }],
+      then: [{ expect: { to: 'ctrl', bytes: '50 4f ** 47' } }],
+    })
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('進捗を、ステップの状態が変わるたびに通知する', async () => {
+    const progress: ScenarioRunResult[] = []
+    await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'ctrl', text: 'PONG' } }],
+    }, { onProgress: r => progress.push(r) })
+    expect(progress.map(p => [p.outcome, ...p.steps.map(s => s.status)])).toEqual([
+      ['running', 'running', 'pending'],
+      ['running', 'passed', 'running'],
+      ['passed', 'passed', 'passed'],
+    ])
+  })
+
+  it('中断すると、そこで止まって「中断」になる', async () => {
+    const abort = new AbortController()
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'alarm' } }, { expect: { to: 'ctrl' } }],
+    }, {
+      signal: abort.signal,
+      // 2つ目のステップ（範囲の終わりまで待つ expect）を始めたら中断する
+      onProgress: r => {
+        if (r.steps[1].status === 'running') abort.abort()
+      },
+    })
+    expect(result.outcome).toBe('cancelled')
+    expect(result.steps.map(s => s.status)).toEqual(['passed', 'skipped', 'skipped'])
+    expect(result.vt).toBeLessThan(1000)
+  })
+
+  it('同じ時刻の無限往復などでエンジンが止まったら「エラー」', async () => {
+    const result = await run({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'LOOP' } }],
+      then: [{ expect: { to: 'ctrl' } }],
+    }, { ctrl: ctrlBehavior })
+    expect(result.outcome).toBe('error')
+    expect(result.error).toMatch(/無限に往復/)
+    expect(result.steps.map(s => s.status)).toEqual(['failed', 'skipped'])
+  })
+})
+
+describe('createSimHandlers().runScenario', () => {
+  const setup = () => {
+    const ids = system()
+    // テスト対象 gw には振る舞いがない（ライブラリなし）ので、受信しても何も返さない
+    const events: SimEvent[] = []
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-scenario-log-'))
+    const sim = createSimHandlers(e => events.push(e), { logDir: () => dir })
+    return { ...ids, events, sim, dir }
+  }
+
+  it('実行し、送受信を通常のシミュレーションと同じように通知・記録する', async () => {
+    const { config, sim, events } = setup()
+    const scenario = scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'alarm' } }],
+    })
+    const result = await sim.runScenario(config, scenario, 'a.yaml')
+    // gw は何も返さないので失敗する
+    expect(result.outcome).toBe('failed')
+    expect(result.logFile).not.toBeNull()
+    expect(events.filter(e => e.type === 'sent').length).toBe(1)
+    expect(events.filter(e => e.type === 'linkState').map(e => e.type === 'linkState' && e.state)).toEqual(['open', 'open', 'closed', 'closed'])
+    const lines = fs.readFileSync(result.logFile!, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    expect(lines.some(l => l.type === 'sent')).toBe(true)
+    expect(sim.scenarioRunning).toBe(false)
+  })
+
+  it('手動のシミュレーションの実行中は実行できず、シナリオの実行中は手動で開始できない', async () => {
+    const { config, sim } = setup()
+    const scenario = scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'alarm' } }],
+    })
+    await sim.start(config)
+    await expect(sim.runScenario(config, scenario, 'a.yaml')).rejects.toThrow(/Stop してください/)
+    await sim.stop()
+
+    const running = sim.runScenario(config, scenario, 'a.yaml')
+    await expect(sim.start(config)).rejects.toThrow(/シナリオの実行中/)
+    sim.cancelScenario()
+    expect((await running).outcome).toBe('cancelled')
+  })
+
+  it('TCP のコネクションがある構成では実行できない', async () => {
+    const { config, sim } = setup()
+    const scenario = scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'alarm' } }],
+    })
+    const tcp = { ...config, connections: config.connections.map(c => ({ ...c, transport: 'tcp' as const })) }
+    await expect(sim.runScenario(tcp, scenario, 'a.yaml')).rejects.toThrow(/内部キュー方式の構成でだけ/)
+  })
+})
