@@ -62,6 +62,7 @@ const scenario: ScenarioApi = {
   remove: file => ipcRenderer.invoke(SCENARIO_CHANNEL.remove, file),
   run: file => ipcRenderer.invoke(SCENARIO_CHANNEL.run, file),
   cancel: () => ipcRenderer.invoke(SCENARIO_CHANNEL.cancel),
+  latestResults: () => ipcRenderer.invoke(SCENARIO_CHANNEL.latestResults),
   onProgress(listener) {
     const handler = (_: IpcRendererEvent, result: ScenarioRunResult) => listener(result)
     ipcRenderer.on(SCENARIO_CHANNEL.progress, handler)

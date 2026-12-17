@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { nodes, connections, project, saveProject } from '../state/architecture'
 import { type ScenarioIssue, type ScenarioList, type StepStatus, OUTCOME_LABEL, SECTION_LABEL, formatBytes, formatIssue } from '../shared/scenario'
-import { scenarioRun, runScenario, cancelScenario } from '../state/scenarioRun'
+import { scenarioRun, runScenario, cancelScenario, loadLatestResults } from '../state/scenarioRun'
 
 // シナリオの一覧と、YAML を直接編集するエディタ（#22）。
 // 編集中は少し待ってから main で検証し、誤りの場所（区切り・ステップ番号・行）を一覧で出す
@@ -73,6 +73,7 @@ const refresh = () => guard(async () => {
   }
   list.value = await s.list()
   loaded.value = true
+  await loadLatestResults(false)
   if (selected.value && !list.value.scenarios.some(x => x.file === selected.value)) {
     // ほかで削除・名前変更された
     selected.value = null
@@ -136,6 +137,7 @@ watch(text, () => {
 
 // プロジェクトのファイルや構成（ノード名・役割・コネクション）が変わったら、一覧と誤りを出し直す
 watch(() => project.filePath, () => {
+  void loadLatestResults(true)
   selected.value = null
   text.value = savedText.value = ''
   issues.value = []
@@ -260,7 +262,11 @@ onMounted(refresh)
                 </div>
               </div>
             </div>
-            <p v-if="result.logFile" class="meta">通信ログ: {{ result.logFile }}</p>
+            <p class="meta">
+              {{ new Date(result.startedAt).toLocaleString() }} に実行
+              <span v-if="result.resultFile"><br />結果: {{ result.resultFile }}</span>
+              <span v-if="result.logFile"><br />通信ログ: {{ result.logFile }}</span>
+            </p>
           </template>
         </div>
 

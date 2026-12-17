@@ -490,6 +490,8 @@ export type ScenarioApi = {
   run(file: string): Promise<ScenarioRunResult>
   /** 実行中のシナリオを中断する */
   cancel(): Promise<void>
+  /** シナリオのファイル名 → 保存済みの最新の結果（プロジェクトを保存していなければ空） */
+  latestResults(): Promise<Record<string, ScenarioRunResult>>
   /** 実行の進捗を購読する。戻り値で購読解除 */
   onProgress(listener: (result: ScenarioRunResult) => void): () => void
 }
@@ -560,7 +562,20 @@ export type ScenarioRunResult = {
   error?: string
   /** この実行の通信ログファイル（出力しない設定なら null） */
   logFile: string | null
+  /** この結果を保存したファイル（#38。保存前・保存できなかったときはなし） */
+  resultFile?: string
 }
+
+/** 結果を置くフォルダ（プロジェクトファイルと同じフォルダの下） */
+export const RESULT_DIR_NAME = 'results'
+export const RESULT_FORMAT = 'testro2-scenario-result'
+export const RESULT_FORMAT_VERSION = 1
+
+/**
+ * 結果ファイル（results/日時_シナリオ名.json）の中身（#38）。
+ * 実行1回の ScenarioRunResult に、形式の名前とバージョンを付けたもの
+ */
+export type ScenarioResultFile = { format: typeof RESULT_FORMAT; version: typeof RESULT_FORMAT_VERSION } & ScenarioRunResult
 
 export const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
   running: '実行中',

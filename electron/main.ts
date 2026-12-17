@@ -7,7 +7,8 @@ import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
 import { defaultGccPath } from './host/build'
-import { formatIssue } from '../src/shared/scenario'
+import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
+import { resultsDir, saveResult, latestResults } from './project/results'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
 
@@ -220,13 +221,30 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   }
   // 実行中は構成を変えられないようにする（手動のシミュレーションと同じ）
   project.setLocked(true)
+  const progress = (result: ScenarioRunResult) => {
+    if (win && !win.isDestroyed()) win.webContents.send(SCENARIO_CHANNEL.progress, result)
+  }
+  let result: ScenarioRunResult
   try {
-    return await sim.runScenario(architecture, scenario, file, result => {
-      if (win && !win.isDestroyed()) win.webContents.send(SCENARIO_CHANNEL.progress, result)
-    })
+    result = await sim.runScenario(architecture, scenario, file, progress)
   } finally {
     project.setLocked(false)
   }
+  // 結果をファイルに残す（#38）。保存できなくても結果は画面に出す
+  const projectFile = project.snapshot().filePath
+  if (projectFile) {
+    try {
+      result = { ...result, resultFile: saveResult(resultsDir(projectFile), result) }
+      progress(result)
+    } catch (err) {
+      console.error('シナリオの結果を保存できませんでした', err)
+    }
+  }
+  return result
+})
+ipcMain.handle(SCENARIO_CHANNEL.latestResults, () => {
+  const file = project.snapshot().filePath
+  return file ? latestResults(resultsDir(file)) : {}
 })
 ipcMain.handle(SCENARIO_CHANNEL.cancel, () => sim.cancelScenario())
 ipcMain.handle(SCENARIO_CHANNEL.remove, async (_, file: string) => {

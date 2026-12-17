@@ -49,6 +49,27 @@ export const runScenario = async (file: string) => {
   }
 }
 
+/**
+ * 保存済みの最新の結果を読み込む（#38）。アプリを起動し直しても、前回の結果を一覧に出すため。
+ * プロジェクトを開き直したときは、前のプロジェクトの結果を捨てる
+ */
+export const loadLatestResults = async (replace: boolean) => {
+  const s = api()
+  if (!s) return
+  try {
+    const latest = await s.latestResults()
+    if (replace) {
+      for (const file of Object.keys(state.results)) if (file !== state.running) delete state.results[file]
+    }
+    for (const [file, result] of Object.entries(latest)) {
+      const current = state.results[file]
+      if (file !== state.running && (!current || current.startedAt <= result.startedAt)) state.results[file] = result
+    }
+  } catch (err) {
+    state.error = message(err)
+  }
+}
+
 export const cancelScenario = async () => {
   if (state.running) await api()?.cancel()
 }
