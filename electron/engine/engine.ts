@@ -96,6 +96,8 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
   private readonly nodes: DeviceNode[]
   private readonly connections: Connection[]
   private readonly maxEventsPerInstant: number
+  /** 動いている周期タイマー（every）と、その周期。シナリオの判定範囲（cycles）の基準に使う */
+  private readonly timers = new Map<object, VirtualTime>()
 
   constructor(
     config: SimConfig,
@@ -111,6 +113,11 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
   /** 現在の仮想時間 */
   get now(): VirtualTime {
     return this.current
+  }
+
+  /** 動いている周期タイマー（every で登録し、まだ取り消していないもの）の周期の一覧 */
+  periods(): VirtualTime[] {
+    return [...this.timers.values()]
   }
 
   /**
@@ -233,8 +240,11 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
           return this.call(nodeId, fn)
         }
         next = this.schedule(this.current + first, tick)
+        const key = {}
+        this.timers.set(key, period)
         return () => {
           cancelled = true
+          this.timers.delete(key)
           if (next) next.cancelled = true
         }
       },

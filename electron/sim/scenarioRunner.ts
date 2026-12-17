@@ -2,6 +2,8 @@ import type { SimConfig, SimEvent } from '../../src/shared/model'
 import {
   DEFAULT_RANGE_MS,
   SCENARIO_SECTIONS,
+  UNTIL_LIMIT_MS,
+  type MessagePattern,
   type ExpectStep,
   type ObservedMessage,
   type Scenario,
@@ -9,6 +11,7 @@ import {
   type ScenarioStep,
   type StepResult,
   describeData,
+  describePattern,
   describeStep,
   encodeData,
   explainMismatch,
@@ -23,6 +26,7 @@ import type { VirtualEngine, VirtualTime } from '../engine/engine'
 // - expect は、判定の範囲の終わりまで時刻を進めながら、外部のノードに届いた受信を
 //   前のステップで使った受信の次から順に見て、条件に合うものを探す（書いた順に来ること）
 // - expect_none は、判定の範囲の終わりまで時刻を進め、条件に合う受信が届かなければ成功
+// - 判定の範囲は within（仮想時間）・until（区切りの受信まで）・省略（既定の範囲）のどれか
 // - 1つでも失敗したら、残りのステップは実行しない
 //
 // Electron に依存しないので、単体でテストできる。
@@ -93,41 +97,89 @@ export const runScenario = async (
   /** 判定に使い終わった受信の位置（次の expect はここから探す） */
   let cursor = 0
 
-  /** 時刻を end まで進める。途中で found が true になるか、中断されたら止める */
-  const advance = async (end: VirtualTime, found: () => boolean) => {
-    if (found() || aborted()) return
-    await engine.runUntil(end, { stopWhen: () => found() || aborted() })
+  /**
+   * 判定の範囲（#37）。
+   * - within: 仮想時間で区切る。cycles は、いま動いている周期タイマーのうち最も長い周期を1周期とする
+   * - until: 区切りになる受信が届くまで（届かなければ UNTIL_LIMIT_MS で打ち切って失敗）
+   * - 省略: 既定の範囲
+   */
+  const rangeOf = (step: ExpectStep): { end: VirtualTime; until?: MessagePattern; label: string } => {
+    const now = engine.now
+    if (step.within?.unit === 'ms') return { end: now + step.within.value, label: `${step.within.value}ms 以内` }
+    if (step.within?.unit === 'cycles') {
+      const cycle = longestPeriod()
+      if (cycle === null) {
+        throw new Error('within の cycles は、周期処理（testro2_every など）が動いているときだけ使えます。ms で指定してください')
+      }
+      const ms = step.within.value * cycle
+      return { end: now + ms, label: `${step.within.value} 周期（${ms}ms）以内` }
+    }
+    if (step.until) return { end: now + UNTIL_LIMIT_MS, until: step.until, label: `「${describePattern(step.until)}」が届くまで` }
+    return { end: now + DEFAULT_RANGE_MS, label: `${DEFAULT_RANGE_MS}ms 以内` }
   }
 
-  const runExpect = async (step: ExpectStep, r: StepResult) => {
-    const deadline = engine.now + DEFAULT_RANGE_MS
-    const to = step.to
-    const isCandidate = (m: ObservedMessage) => m.to === to && (step.from === undefined || m.from === step.from)
-    const matches = (m: ObservedMessage) =>
-      isCandidate(m) && m.vt <= deadline && (step.data === undefined || matchData(step.data, Uint8Array.from(m.bytes)))
-    let hit = -1
-    const search = () => {
-      if (hit >= 0) return true
+  /** いま動いている周期タイマーのうち、最も長い周期（なければ null） */
+  const longestPeriod = (): VirtualTime | null => {
+    const periods = engine.periods()
+    return periods.length > 0 ? Math.max(...periods) : null
+  }
+
+  const matchesPattern = (p: MessagePattern, m: ObservedMessage) =>
+    (p.from === undefined || m.from === p.from) && (p.to === undefined || m.to === p.to) &&
+    (p.data === undefined || matchData(p.data, Uint8Array.from(m.bytes)))
+
+  /**
+   * 範囲を決め、範囲の終わり（until なら区切りの受信）まで、stop が true を返すまで時刻を進める。
+   * 範囲内の受信（前のステップで使った受信より後のもの）の位置を返す
+   */
+  const observe = async (step: ExpectStep, stop: (inRange: number[]) => boolean) => {
+    const range = rangeOf(step)
+    /** until の区切りの受信の位置（まだ届いていなければ -1） */
+    let untilAt = -1
+    const inRange = (): number[] => {
+      const list: number[] = []
       for (let i = cursor; i < received.length; i++) {
-        if (matches(received[i])) {
-          hit = i
-          return true
+        const m = received[i]
+        if (m.vt > range.end) break
+        if (range.until && untilAt < 0 && matchesPattern(range.until, m)) {
+          untilAt = i
+          break
         }
+        if (untilAt >= 0 && i >= untilAt) break
+        list.push(i)
       }
-      return false
+      return list
     }
-    await advance(deadline, search)
-    if (aborted() && hit < 0) return
-    if (hit >= 0) {
+    const done = () => stop(inRange()) || untilAt >= 0
+    if (!done() && !aborted()) await engine.runUntil(range.end, { stopWhen: () => done() || aborted() })
+    return { range, indexes: inRange(), untilReached: untilAt >= 0 }
+  }
+
+  const route = (step: ExpectStep) => (step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`)
+  const describeCondition = (step: ExpectStep) => `${route(step)} ${step.data ? describeData(step.data) : '（データは問わない）'}`
+  const isCandidate = (step: ExpectStep, m: ObservedMessage) => matchesPattern({ from: step.from, to: step.to }, m)
+
+  /**
+   * expect：範囲内に、条件に合う受信が to に届けば成功（受信は書いた順に使う）
+   */
+  const runExpect = async (step: ExpectStep, r: StepResult) => {
+    const condition: MessagePattern = { from: step.from, to: step.to, data: step.data }
+    const hitOf = (indexes: number[]) => indexes.find(i => matchesPattern(condition, received[i]))
+    const { range, indexes, untilReached } = await observe(step, indexes => hitOf(indexes) !== undefined)
+    const hit = hitOf(indexes)
+    if (hit !== undefined) {
       cursor = hit + 1
       r.status = 'passed'
       return
     }
+    if (aborted()) return
     r.status = 'failed'
-    r.message = `${DEFAULT_RANGE_MS}ms 以内に、条件に合う受信が ${to} に届きませんでした`
-    r.expected = [step.from ? `${step.from} → ${to}` : `→ ${to}`, step.data ? describeData(step.data) : '（データは問わない）'].join(' ')
+    r.message = range.until && !untilReached
+      ? `区切りの受信（${describePattern(range.until)}）が ${UNTIL_LIMIT_MS}ms 以内に届かず、条件に合う受信も ${step.to} に届きませんでした`
+      : `${range.label}に、条件に合う受信が ${step.to} に届きませんでした`
+    r.expected = describeCondition(step)
     const data = step.data
-    r.actual = received.slice(cursor).filter(m => isCandidate(m) && m.vt <= deadline)
+    r.actual = indexes.map(i => received[i]).filter(m => isCandidate(step, m))
       // json は、違ったキーと期待値・実際の値を添える（#35）
       .map(m => (data && 'json' in data ? { ...m, diff: explainMismatch(data, Uint8Array.from(m.bytes)) } : m))
   }
@@ -138,21 +190,25 @@ export const runScenario = async (
    * 受信を「使う」ことはないので、次のステップが見る位置は変えない
    */
   const runExpectNone = async (step: ExpectStep, r: StepResult) => {
-    const deadline = engine.now + DEFAULT_RANGE_MS
-    const to = step.to
-    const violates = (m: ObservedMessage) =>
-      m.to === to && (step.from === undefined || m.from === step.from) && m.vt <= deadline &&
-      (step.data === undefined || matchData(step.data, Uint8Array.from(m.bytes)))
-    const found = () => received.slice(cursor).some(violates)
-    await advance(deadline, found)
-    const hits = received.slice(cursor).filter(violates)
+    const condition: MessagePattern = { from: step.from, to: step.to, data: step.data }
+    const hitsOf = (indexes: number[]) => indexes.filter(i => matchesPattern(condition, received[i]))
+    const { range, indexes, untilReached } = await observe(step, indexes => hitsOf(indexes).length > 0)
+    const hits = hitsOf(indexes).map(i => received[i])
     if (hits.length === 0) {
-      if (!aborted()) r.status = 'passed'
+      if (aborted()) return
+      if (range.until && !untilReached) {
+        r.status = 'failed'
+        r.message = `区切りの受信（${describePattern(range.until)}）が ${UNTIL_LIMIT_MS}ms 以内に届きませんでした`
+        r.expected = `届かないこと: ${describeCondition(step)}`
+        r.actual = []
+        return
+      }
+      r.status = 'passed'
       return
     }
     r.status = 'failed'
-    r.message = `${DEFAULT_RANGE_MS}ms 以内に、来ないはずの受信が ${to} に届きました`
-    r.expected = `届かないこと: ${step.from ? `${step.from} → ${to}` : `→ ${to}`} ${step.data ? describeData(step.data) : '（データは問わない）'}`
+    r.message = `${range.label}に、来ないはずの受信が ${step.to} に届きました`
+    r.expected = `届かないこと: ${describeCondition(step)}`
     r.actual = hits
   }
 

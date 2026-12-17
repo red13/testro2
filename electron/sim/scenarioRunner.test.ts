@@ -54,10 +54,10 @@ const scenarioOf = (config: SimConfig, steps: { when: unknown[]; then: unknown[]
   return scenario!
 }
 
-type RunOptions = { signal?: AbortSignal; onProgress?: (r: ScenarioRunResult) => void; ctrl?: NodeBehavior }
+type RunOptions = { signal?: AbortSignal; onProgress?: (r: ScenarioRunResult) => void; ctrl?: NodeBehavior; gw?: NodeBehavior }
 const run = async (steps: { when: unknown[]; then: unknown[]; given?: unknown[] }, options: RunOptions = {}) => {
   const ids = system()
-  const engine = new VirtualEngine(ids.config, { [ids.gw]: gwBehavior(ids), ...(options.ctrl ? { [ids.ctrl]: options.ctrl } : {}) })
+  const engine = new VirtualEngine(ids.config, { [ids.gw]: options.gw ?? gwBehavior(ids), ...(options.ctrl ? { [ids.ctrl]: options.ctrl } : {}) })
   return runScenario(engine, ids.config, scenarioOf(ids.config, steps), {
     file: 'a.yaml',
     logFile: null,
@@ -211,6 +211,79 @@ describe('runScenario', () => {
         then: [{ expect_none: { to: 'ctrl', text: 'ERROR' } }, { expect: { to: 'ctrl', text: 'PONG' } }],
       })
       expect(result.outcome).toBe('passed')
+    })
+  })
+
+  describe('判定範囲 within / until（#37）', () => {
+    const delayed = (range: Record<string, unknown>, op: 'expect' | 'expect_none' = 'expect', when = ['DELAY']) => run({
+      when: when.map(t => ({ send: { from: 'ctrl', to: 'gw', text: t } })),
+      then: [{ [op]: { to: 'ctrl', text: 'LATE', ...range } }],
+    })
+
+    it('within（ms・s）：範囲内に届いたものだけで判定する', async () => {
+      expect((await delayed({ within: '500ms' })).outcome).toBe('passed')
+      const short = await delayed({ within: '200ms' })
+      expect(short.outcome).toBe('failed')
+      expect(short.steps[1]).toMatchObject({ label: 'expect → ctrl text "LATE" within 200ms', endVt: 200 })
+      expect(short.steps[1].message).toMatch(/^200ms 以内に、条件に合う受信が/)
+      // 既定（1000ms）では届かない SLOW も、2s なら届く
+      expect((await delayed({ within: '2s' }, 'expect', ['SLOW'])).outcome).toBe('passed')
+      // expect_none も範囲内だけを見る
+      expect((await delayed({ within: '200ms' }, 'expect_none')).outcome).toBe('passed')
+      expect((await delayed({ within: '300ms' }, 'expect_none')).outcome).toBe('failed')
+    })
+
+    it('until：区切りの受信が届くまでの間だけで判定する', async () => {
+      // 区切り（alarm への受信）が来ないので、LATE（300ms）まで待てる
+      expect((await delayed({ until: { to: 'alarm' } })).outcome).toBe('passed')
+      // 区切りが先に（0ms に）届くので、LATE は範囲の外
+      const cut = await delayed({ until: { to: 'alarm' } }, 'expect', ['ALARM', 'DELAY'])
+      expect(cut.outcome).toBe('failed')
+      expect(cut.steps[2]).toMatchObject({ label: 'expect → ctrl text "LATE" until → alarm', endVt: 0 })
+      expect(cut.steps[2].message).toMatch(/「→ alarm」が届くまでに、条件に合う受信が/)
+      // expect_none：区切りより後に届く LATE は数えない
+      expect((await delayed({ until: { from: 'gw', to: 'alarm', text: 'FIRE' } }, 'expect_none', ['ALARM', 'DELAY'])).outcome).toBe('passed')
+    })
+
+    it('until の区切りが上限までに届かなければ失敗', async () => {
+      const result = await run({
+        when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+        then: [{ expect_none: { to: 'alarm', until: { from: 'gw', text: 'STOP' } } }],
+      })
+      expect(result.outcome).toBe('failed')
+      expect(result.steps[1].endVt).toBe(60_000)
+      expect(result.steps[1].message).toMatch(/区切りの受信（gw → text "STOP"）が 60000ms 以内に届きませんでした/)
+    })
+
+    it('within の cycles は、動いている周期タイマーの最も長い周期を1周期とする', async () => {
+      // gw は 100ms と 250ms の周期タイマーを持ち、250ms ごとに ctrl へ TICK を送る
+      const ids = system()
+      const periodic: NodeBehavior = {
+        start(ctx) {
+          ctx.every(100, () => {})
+          ctx.every(250, () => ctx.send(ids.ctrl, utf8('TICK')))
+        },
+      }
+      const engine = new VirtualEngine(ids.config, { [ids.gw]: periodic })
+      const steps = (within: string) => ({
+        when: [{ send: { from: 'ctrl', to: 'gw', text: 'x' } }],
+        then: [{ expect: { from: 'gw', to: 'ctrl', text: 'TICK', within } }],
+      })
+      const one = await runScenario(engine, ids.config, scenarioOf(ids.config, steps('1 cycle')), { file: 'a.yaml', logFile: null })
+      expect(one.outcome).toBe('passed')
+      expect(one.steps[1]).toMatchObject({ endVt: 250 })
+
+      const engine2 = new VirtualEngine(ids.config, { [ids.gw]: periodic })
+      const tooShort = { when: steps('1 cycle').when, then: [{ expect: { to: 'ctrl', text: 'NONE', within: '2 cycles' } }] }
+      const two = await runScenario(engine2, ids.config, scenarioOf(ids.config, tooShort), { file: 'a.yaml', logFile: null })
+      expect(two.steps[1]).toMatchObject({ status: 'failed', endVt: 500 })
+      expect(two.steps[1].message).toMatch(/^2 周期（500ms）以内に/)
+    })
+
+    it('周期タイマーがないときに cycles を使うとエラー', async () => {
+      const result = await delayed({ within: '3 cycles' })
+      expect(result.outcome).toBe('error')
+      expect(result.error).toMatch(/cycles は、周期処理/)
     })
   })
 
