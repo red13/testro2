@@ -244,9 +244,10 @@ export const runScenario = async (
       if (status === 'failed') break
     }
 
-    const failed = steps.some(s => s.result.status === 'failed')
+    const failed = steps.find(s => s.result.status === 'failed')
     const unfinished = steps.some(s => s.result.status === 'pending')
-    result.outcome = failed ? 'failed' : unfinished ? 'cancelled' : 'passed'
+    // given で失敗したら、要求の不合格ではなく「前提を作れなかった」（#40）
+    result.outcome = failed ? (failed.section === 'given' ? 'precondition' : 'failed') : unfinished ? 'cancelled' : 'passed'
   } catch (err) {
     result.outcome = 'error'
     result.error = err instanceof Error ? err.message : String(err)

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { Architecture, DeviceNode, NodeRole } from './model'
 import {
   type ScenarioIssue,
+  type ScenarioOutcome,
   diffJson,
   encodeData,
   explainMismatch,
@@ -11,6 +12,7 @@ import {
   parseBytesPattern,
   parseWithin,
   scenarioTemplate,
+  summarizeRequirements,
   validateScenario,
 } from './scenario'
 
@@ -236,5 +238,40 @@ describe('json の部分一致（#35）', () => {
     expect(diffJson({ a: 1 }, [1])).toEqual(['$: 期待値 {"a":1} / 実際の値 [1]'])
     expect(explainMismatch({ json: { a: 1 } }, new TextEncoder().encode('x'))).toEqual(['JSON として読めません'])
     expect(explainMismatch({ text: 'x' }, new TextEncoder().encode('y'))).toEqual([])
+  })
+})
+
+describe('summarizeRequirements（#40）', () => {
+  const scenarios = [
+    { file: 'a.yaml', name: 'A', req: ['REQ-2', 'REQ-10'] },
+    { file: 'b.yaml', name: 'B', req: ['REQ-2'] },
+    { file: 'c.yaml', name: null, req: ['REQ-3'] },
+    { file: 'd.yaml', name: 'D', req: [] },
+  ]
+
+  it('要求ごとに、不合格 > 前提エラー > 未テスト > 合格 の順で結果を決める', () => {
+    const summary = summarizeRequirements(scenarios, {
+      'a.yaml': { outcome: 'passed' },
+      'b.yaml': { outcome: 'precondition' },
+    })
+    expect(summary.map(r => [r.req, r.status])).toEqual([
+      ['REQ-2', 'precondition'],
+      ['REQ-3', 'untested'],
+      ['REQ-10', 'passed'],
+    ])
+    expect(summary[0].scenarios).toEqual([
+      { file: 'a.yaml', name: 'A', outcome: 'passed' },
+      { file: 'b.yaml', name: 'B', outcome: 'precondition' },
+    ])
+    expect(summary[1].scenarios[0]).toEqual({ file: 'c.yaml', name: 'c.yaml', outcome: null })
+  })
+
+  it('前提エラーは不合格と区別し、不合格があれば不合格', () => {
+    const status = (a: ScenarioOutcome, b: ScenarioOutcome) =>
+      summarizeRequirements(scenarios.slice(0, 2), { 'a.yaml': { outcome: a }, 'b.yaml': { outcome: b } })[0].status
+    expect(status('failed', 'precondition')).toBe('failed')
+    expect(status('passed', 'passed')).toBe('passed')
+    expect(status('passed', 'cancelled')).toBe('untested')
+    expect(status('error', 'passed')).toBe('untested')
   })
 })
