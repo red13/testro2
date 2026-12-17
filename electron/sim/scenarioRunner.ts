@@ -11,6 +11,7 @@ import {
   describeData,
   describeStep,
   encodeData,
+  explainMismatch,
   matchData,
 } from '../../src/shared/scenario'
 import type { VirtualEngine, VirtualTime } from '../engine/engine'
@@ -124,7 +125,10 @@ export const runScenario = async (
     r.status = 'failed'
     r.message = `${DEFAULT_RANGE_MS}ms 以内に、条件に合う受信が ${to} に届きませんでした`
     r.expected = [step.from ? `${step.from} → ${to}` : `→ ${to}`, step.data ? describeData(step.data) : '（データは問わない）'].join(' ')
+    const data = step.data
     r.actual = received.slice(cursor).filter(m => isCandidate(m) && m.vt <= deadline)
+      // json は、違ったキーと期待値・実際の値を添える（#35）
+      .map(m => (data && 'json' in data ? { ...m, diff: explainMismatch(data, Uint8Array.from(m.bytes)) } : m))
   }
 
   try {

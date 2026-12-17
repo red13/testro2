@@ -37,6 +37,7 @@ const gwBehavior = (ids: ReturnType<typeof system>): NodeBehavior => ({
     if (t === 'SLOW') ctx.after(1500, () => ctx.send(m.from, utf8('LATE')))
     if (t === 'ALARM') ctx.send(ids.alarm, utf8('FIRE'))
     if (t === 'LOOP') ctx.send(m.from, utf8('LOOP'))
+    if (t === '{"cmd":"start"}') ctx.send(m.from, utf8('{"status":"running","id":7,"extra":true}'))
   },
 })
 
@@ -154,6 +155,18 @@ describe('runScenario', () => {
       then: [{ expect: { to: 'ctrl', bytes: '50 4f ** 47' } }],
     })
     expect(result.outcome).toBe('passed')
+  })
+
+  it('json は書いたキーだけを比べ、失敗したら違ったキーと期待値・実際の値を添える（#35）', async () => {
+    const steps = (expected: unknown) => ({
+      when: [{ send: { from: 'ctrl', to: 'gw', json: { cmd: 'start' } } }],
+      then: [{ expect: { from: 'gw', to: 'ctrl', json: expected } }],
+    })
+    expect((await run(steps({ status: 'running', id: '*' }))).outcome).toBe('passed')
+
+    const ng = await run(steps({ status: 'idle', id: '*' }))
+    expect(ng.outcome).toBe('failed')
+    expect(ng.steps[1].actual?.map(m => m.diff)).toEqual([['$.status: 期待値 "idle" / 実際の値 "running"']])
   })
 
   it('進捗を、ステップの状態が変わるたびに通知する', async () => {

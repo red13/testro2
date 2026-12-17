@@ -247,7 +247,12 @@ onMounted(refresh)
                         <th>実際の値</th>
                         <td>
                           <span v-if="!step.actual || step.actual.length === 0" class="none">（該当する受信なし）</span>
-                          <div v-for="(m, i) in step.actual" :key="i"><code>{{ m.vt }}ms {{ m.from }} → {{ m.to }} {{ formatBytes(m.bytes) }}</code></div>
+                          <div v-for="(m, i) in step.actual" :key="i">
+                            <code>{{ m.vt }}ms {{ m.from }} → {{ m.to }} {{ formatBytes(m.bytes) }}</code>
+                            <ul v-if="m.diff && m.diff.length > 0" class="diff">
+                              <li v-for="d in m.diff" :key="d"><code>{{ d }}</code></li>
+                            </ul>
+                          </div>
                         </td>
                       </tr>
                     </tbody>
@@ -641,5 +646,10 @@ code {
 
 .none {
   color: var(--text-muted);
+}
+
+.diff {
+  margin: 2px 0 4px 16px;
+  color: #fbbf24;
 }
 </style>

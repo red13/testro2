@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest'
 import type { Architecture, DeviceNode, NodeRole } from './model'
 import {
   type ScenarioIssue,
+  diffJson,
   encodeData,
+  explainMismatch,
   formatIssue,
   matchBytes,
   matchData,
@@ -176,7 +178,7 @@ describe('データ', () => {
     expect(matchData({ text: 'PONG' }, utf8('PONG'))).toBe(true)
     expect(matchData({ text: 'PONG' }, utf8('PONG!'))).toBe(false)
     expect(matchData({ bytes: '50 4f ** 47' }, utf8('PONG'))).toBe(true)
-    expect(matchData({ json: { a: 1 } }, utf8('{ "a": 1 }'))).toBe(true)
+    expect(matchData({ json: { a: 1 } }, utf8('{ "a": 1, "b": 2 }'))).toBe(true)
     expect(matchData({ json: { a: 1 } }, utf8('not json'))).toBe(false)
   })
 
@@ -197,5 +199,42 @@ describe('scenarioTemplate', () => {
     expect(text).toContain('name: "新規"')
     expect(text).toContain('send:   { from: "ctrl", to: "gw", text: "PING" }')
     expect(text).toContain('expect: { from: "gw", to: "ctrl", text: "PONG" }')
+  })
+})
+
+describe('json の部分一致（#35）', () => {
+  const utf8 = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
+
+  it('期待値に書いたキーだけを比べ、"*" は値を問わない（issue の完了条件）', () => {
+    const spec = { json: { status: 'ok', id: '*' } }
+    expect(matchData(spec, utf8({ status: 'ok', id: 3, extra: 1 }))).toBe(true)
+    expect(matchData(spec, utf8({ status: 'ng', id: 3 }))).toBe(false)
+    // "*" でもキーは必要
+    expect(matchData(spec, utf8({ status: 'ok' }))).toBe(false)
+  })
+
+  it('入れ子のオブジェクトも部分一致。配列は要素の数が同じで、要素ごとに部分一致', () => {
+    const spec = { json: { body: { temp: 25 }, list: [{ id: 1 }, '*'] } }
+    expect(matchData(spec, utf8({ body: { temp: 25, unit: 'C' }, list: [{ id: 1, x: 0 }, 9] }))).toBe(true)
+    expect(matchData(spec, utf8({ body: { temp: 25 }, list: [{ id: 1 }] }))).toBe(false)
+    expect(matchData(spec, utf8({ body: { temp: '25' }, list: [{ id: 1 }, 9] }))).toBe(false)
+  })
+
+  it('JSON として読めない受信は一致しない', () => {
+    expect(matchData({ json: { a: 1 } }, new TextEncoder().encode('{a:1}'))).toBe(false)
+    expect(matchData({ json: '*' }, new TextEncoder().encode('not json'))).toBe(false)
+    expect(matchData({ json: '*' }, new TextEncoder().encode('3'))).toBe(true)
+  })
+
+  it('違ったキーと、期待値・実際の値を示す', () => {
+    expect(diffJson({ status: 'ok', id: '*', body: { temp: 25 } }, { status: 'ng', body: { temp: 30 } })).toEqual([
+      '$.status: 期待値 "ok" / 実際の値 "ng"',
+      '$.id: 期待値 "*" / 実際の値 （キーがない）',
+      '$.body.temp: 期待値 25 / 実際の値 30',
+    ])
+    expect(diffJson({ 'a-b': [1, 2] }, { 'a-b': [1] })).toEqual(['$["a-b"]: 期待値 [1,2] / 実際の値 [1]'])
+    expect(diffJson({ a: 1 }, [1])).toEqual(['$: 期待値 {"a":1} / 実際の値 [1]'])
+    expect(explainMismatch({ json: { a: 1 } }, new TextEncoder().encode('x'))).toEqual(['JSON として読めません'])
+    expect(explainMismatch({ text: 'x' }, new TextEncoder().encode('y'))).toEqual([])
   })
 })
