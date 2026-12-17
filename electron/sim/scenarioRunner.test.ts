@@ -287,6 +287,24 @@ describe('runScenario', () => {
     })
   })
 
+  it('given で失敗したら「失敗」ではなく「前提エラー」（#40）', async () => {
+    const result = await run({
+      given: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }, { expect: { to: 'ctrl', text: 'READY' } }],
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'ctrl', text: 'PONG' } }],
+    })
+    expect(result.outcome).toBe('precondition')
+    expect(result.steps.map(s => s.status)).toEqual(['passed', 'failed', 'skipped', 'skipped'])
+
+    // when / then での失敗は、これまでどおり「失敗」
+    const failed = await run({
+      given: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }, { expect: { to: 'ctrl', text: 'PONG' } }],
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }],
+      then: [{ expect: { to: 'ctrl', text: 'READY' } }],
+    })
+    expect(failed.outcome).toBe('failed')
+  })
+
   it('進捗を、ステップの状態が変わるたびに通知する', async () => {
     const progress: ScenarioRunResult[] = []
     await run({

@@ -540,11 +540,12 @@ export type StepResult = {
 /**
  * シナリオの結果
  * - passed: すべてのステップが成功
- * - failed: then / when のステップが失敗（要求の不合格）
+ * - failed: when / then のステップが失敗（要求の不合格）
+ * - precondition: given のステップが失敗（前提を作れなかった。要求の不合格ではない。#40）
  * - cancelled: 途中で中断した
  * - error: 実行できなかった（ビルドの失敗、無限往復など）
  */
-export type ScenarioOutcome = 'running' | 'passed' | 'failed' | 'cancelled' | 'error'
+export type ScenarioOutcome = 'running' | 'passed' | 'failed' | 'precondition' | 'cancelled' | 'error'
 
 export type ScenarioRunResult = {
   file: string
@@ -581,8 +582,57 @@ export const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
   running: '実行中',
   passed: '成功',
   failed: '失敗',
+  precondition: '前提エラー',
   cancelled: '中断',
   error: 'エラー',
+}
+
+// ---- 要求ごとの集計（#40） ----
+
+/**
+ * 要求の結果
+ * - passed: その要求のシナリオがすべて成功
+ * - failed: 失敗したシナリオがある（要求の不合格）
+ * - precondition: 失敗はないが、前提を作れなかったシナリオがある
+ * - untested: 失敗・前提エラーはないが、まだ成功していないシナリオがある（未実行・中断・エラー・誤りがある）
+ */
+export type RequirementStatus = 'passed' | 'failed' | 'precondition' | 'untested'
+
+export const REQUIREMENT_STATUS_LABEL: Record<RequirementStatus, string> = {
+  passed: '合格',
+  failed: '不合格',
+  precondition: '前提エラー',
+  untested: '未テスト',
+}
+
+export type RequirementSummary = {
+  req: string
+  status: RequirementStatus
+  /** その要求に対応するシナリオと、最新の結果（未実行なら null） */
+  scenarios: { file: string; name: string; outcome: ScenarioOutcome | null }[]
+}
+
+/** シナリオの一覧と最新の結果から、要求 ID ごとの結果をまとめる（要求 ID の順） */
+export const summarizeRequirements = (
+  scenarios: { file: string; name: string | null; req: string[] }[],
+  results: Record<string, { outcome: ScenarioOutcome } | undefined>,
+): RequirementSummary[] => {
+  const byReq = new Map<string, RequirementSummary['scenarios']>()
+  for (const s of scenarios) {
+    for (const req of s.req) {
+      const list = byReq.get(req) ?? []
+      list.push({ file: s.file, name: s.name ?? s.file, outcome: results[s.file]?.outcome ?? null })
+      byReq.set(req, list)
+    }
+  }
+  const statusOf = (outcomes: (ScenarioOutcome | null)[]): RequirementStatus => {
+    if (outcomes.includes('failed')) return 'failed'
+    if (outcomes.includes('precondition')) return 'precondition'
+    return outcomes.every(o => o === 'passed') ? 'passed' : 'untested'
+  }
+  return [...byReq.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([req, list]) => ({ req, status: statusOf(list.map(s => s.outcome)), scenarios: list }))
 }
 
 /** 受信したバイト列を、表示用の文字列にする（UTF-8 の文字として読めればテキスト、読めなければ16進） */

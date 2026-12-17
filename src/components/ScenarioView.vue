@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { nodes, connections, project, saveProject } from '../state/architecture'
-import { type ScenarioIssue, type ScenarioList, type StepStatus, OUTCOME_LABEL, SECTION_LABEL, formatBytes, formatIssue } from '../shared/scenario'
+import {
+  type ScenarioIssue,
+  type ScenarioList,
+  type StepStatus,
+  OUTCOME_LABEL,
+  REQUIREMENT_STATUS_LABEL,
+  SECTION_LABEL,
+  formatBytes,
+  formatIssue,
+  summarizeRequirements,
+} from '../shared/scenario'
 import { scenarioRun, runScenario, cancelScenario, loadLatestResults } from '../state/scenarioRun'
 
 // シナリオの一覧と、YAML を直接編集するエディタ（#22）。
@@ -31,6 +41,9 @@ const result = computed(() => (selected.value ? scenarioRun.results[selected.val
 const running = computed(() => scenarioRun.running !== null)
 /** 実行できるか（保存済みで誤りがない） */
 const runnable = computed(() => current.value !== null && current.value.issues.length === 0 && !dirty.value)
+
+/** 要求 ID ごとの結果（#40）。各シナリオの最新の結果から集計する */
+const requirements = computed(() => summarizeRequirements(list.value.scenarios, scenarioRun.results))
 
 const STATUS_ICON: Record<StepStatus, string> = { pending: '○', running: '◌', passed: '✓', failed: '✗', skipped: '–' }
 
@@ -201,6 +214,16 @@ onMounted(refresh)
             </span>
           </span>
         </button>
+
+        <div v-if="requirements.length > 0" class="reqs">
+          <h3>要求ごとの結果</h3>
+          <div v-for="r in requirements" :key="r.req" class="req-row"
+               :title="r.scenarios.map(s => `${s.name}: ${s.outcome ? OUTCOME_LABEL[s.outcome] : '未実行'}`).join('\n')">
+            <span class="req-status" :class="r.status">{{ REQUIREMENT_STATUS_LABEL[r.status] }}</span>
+            <span class="req-id">{{ r.req }}</span>
+            <span class="meta">{{ r.scenarios.length }} シナリオ</span>
+          </div>
+        </div>
       </aside>
 
       <section v-if="selected" class="editor">
@@ -231,6 +254,9 @@ onMounted(refresh)
               <span class="meta">仮想時間 {{ result.vt }}ms</span>
             </div>
             <p v-if="result.error" class="error">{{ result.error }}</p>
+            <p v-if="result.outcome === 'precondition'" class="hint">
+              given（前提）の手順で失敗したため、要求の判定（when / then）は行っていません。要求の不合格ではなく、テストの前提を作れなかったことを表します。
+            </p>
             <div v-for="g in resultSections" :key="g.section" class="section">
               <h3>{{ g.label }}</h3>
               <div v-for="step in g.steps" :key="step.index" class="step" :class="step.status">
@@ -568,6 +594,7 @@ code {
 
 .outcome.passed { color: #4ade80; }
 .outcome.failed, .outcome.error { color: #f87171; }
+.outcome.precondition { color: #fbbf24; }
 .outcome.cancelled, .outcome.running { color: var(--text-muted); }
 
 .result {
@@ -599,6 +626,47 @@ code {
 .summary.passed .badge { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
 .summary.failed .badge, .summary.error .badge { background: rgba(239, 68, 68, 0.2); color: #f87171; }
 .summary.cancelled .badge { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+.summary.precondition .badge { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+
+.reqs {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.reqs h3 {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.req-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--text-main);
+}
+
+.req-id {
+  font-family: ui-monospace, monospace;
+}
+
+.req-status {
+  min-width: 5.5em;
+  text-align: center;
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 0.75rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+}
+
+.req-status.passed { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+.req-status.failed { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.req-status.precondition { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
 
 .section h3 {
   font-size: 0.8rem;
