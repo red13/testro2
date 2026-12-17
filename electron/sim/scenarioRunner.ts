@@ -22,6 +22,7 @@ import type { VirtualEngine, VirtualTime } from '../engine/engine'
 // - send は現在の仮想時間に外部のノードから送り、その時刻の処理（応答など）が終わるまで進める
 // - expect は、判定の範囲の終わりまで時刻を進めながら、外部のノードに届いた受信を
 //   前のステップで使った受信の次から順に見て、条件に合うものを探す（書いた順に来ること）
+// - expect_none は、判定の範囲の終わりまで時刻を進め、条件に合う受信が届かなければ成功
 // - 1つでも失敗したら、残りのステップは実行しない
 //
 // Electron に依存しないので、単体でテストできる。
@@ -131,6 +132,30 @@ export const runScenario = async (
       .map(m => (data && 'json' in data ? { ...m, diff: explainMismatch(data, Uint8Array.from(m.bytes)) } : m))
   }
 
+  /**
+   * expect_none（#36）：範囲の終わりまで時刻を進め、条件に合う受信が to に届かなければ成功。
+   * 見るのは、前のステップで使った受信より後に届いたもの。届いたらその時点で失敗にする。
+   * 受信を「使う」ことはないので、次のステップが見る位置は変えない
+   */
+  const runExpectNone = async (step: ExpectStep, r: StepResult) => {
+    const deadline = engine.now + DEFAULT_RANGE_MS
+    const to = step.to
+    const violates = (m: ObservedMessage) =>
+      m.to === to && (step.from === undefined || m.from === step.from) && m.vt <= deadline &&
+      (step.data === undefined || matchData(step.data, Uint8Array.from(m.bytes)))
+    const found = () => received.slice(cursor).some(violates)
+    await advance(deadline, found)
+    const hits = received.slice(cursor).filter(violates)
+    if (hits.length === 0) {
+      if (!aborted()) r.status = 'passed'
+      return
+    }
+    r.status = 'failed'
+    r.message = `${DEFAULT_RANGE_MS}ms 以内に、来ないはずの受信が ${to} に届きました`
+    r.expected = `届かないこと: ${step.from ? `${step.from} → ${to}` : `→ ${to}`} ${step.data ? describeData(step.data) : '（データは問わない）'}`
+    r.actual = hits
+  }
+
   try {
     // ノードの開始処理（ライブラリの testro2_init など）を済ませる
     await engine.runUntil(0)
@@ -149,7 +174,7 @@ export const runScenario = async (
       } else if (step.op === 'expect') {
         await runExpect(step, r)
       } else {
-        throw new Error(`${step.op} の実行にはまだ対応していません`)
+        await runExpectNone(step, r)
       }
 
       // runExpect の中で書き換わるので、型の絞り込みを外して読む
