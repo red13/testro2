@@ -40,7 +40,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
  * データ。種類はキー名で区別する
  * - bytes: 16進表記（例 "01 02 ff"）。expect では `**` でその1バイトを問わない
  * - text: テキスト（UTF-8）
- * - json: 構造化データ。送るときは JSON 文字列（UTF-8）にする（照合は #35）
+ * - json: 構造化データ。送るときは JSON 文字列（UTF-8）にする。expect では書いたキーだけを比べる（#35）
  */
 export type DataSpec = { bytes: string } | { text: string } | { json: JsonValue }
 
@@ -128,15 +128,59 @@ export const encodeData = (spec: DataSpec): Uint8Array => {
   return new TextEncoder().encode(JSON.stringify(spec.json))
 }
 
-/** 受信データが data の指定に一致するか。json の部分一致は #35 で実装する（それまでは完全一致） */
+/** json の期待値で「値は問わない（キーがあればよい）」を表す値 */
+export const JSON_WILDCARD = '*'
+
+/**
+ * json の部分一致（#35）。違いを「場所: 期待値 / 実際の値」の形で返す（一致すれば空）。
+ * - オブジェクト：期待値に書いたキーだけを比べる。受信側に余分なキーがあってもよい
+ * - "*"：キーがあれば値は問わない
+ * - 配列：要素の数が同じで、要素ごとに同じ規則で一致すること
+ * - それ以外（文字列・数・真偽・null）：値が同じこと
+ */
+export const diffJson = (expected: JsonValue, actual: unknown, at = '$'): string[] => {
+  if (expected === JSON_WILDCARD) return []
+  const show = (v: unknown) => (v === undefined ? '（なし）' : JSON.stringify(v))
+  const differ = () => [`${at}: 期待値 ${show(expected)} / 実際の値 ${show(actual)}`]
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return differ()
+    return expected.flatMap((e, i) => diffJson(e, actual[i], `${at}[${i}]`))
+  }
+  if (expected !== null && typeof expected === 'object') {
+    if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) return differ()
+    const obj = actual as Record<string, unknown>
+    return Object.entries(expected).flatMap(([key, e]) => {
+      const path = /^[A-Za-z_$][\w$]*$/.test(key) ? `${at}.${key}` : `${at}[${JSON.stringify(key)}]`
+      if (!(key in obj)) return [`${path}: 期待値 ${show(e)} / 実際の値 （キーがない）`]
+      return diffJson(e, obj[key], path)
+    })
+  }
+  return expected === actual ? [] : differ()
+}
+
+/** 受信データを JSON として読む。読めなければ undefined */
+export const parseJsonData = (data: Uint8Array): { value: unknown } | undefined => {
+  try {
+    return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) }
+  } catch {
+    return undefined
+  }
+}
+
+/** 受信データが data の指定に一致するか */
 export const matchData = (spec: DataSpec, data: Uint8Array): boolean => {
   if ('bytes' in spec) return matchBytes(parseBytesPattern(spec.bytes, true), data)
   if ('text' in spec) return new TextDecoder().decode(data) === spec.text
-  try {
-    return JSON.stringify(JSON.parse(new TextDecoder().decode(data))) === JSON.stringify(spec.json)
-  } catch {
-    return false
-  }
+  const parsed = parseJsonData(data)
+  return parsed !== undefined && diffJson(spec.json, parsed.value).length === 0
+}
+
+/** 一致しなかった理由（表示用）。json は違ったキーと期待値・実際の値、それ以外は空 */
+export const explainMismatch = (spec: DataSpec, data: Uint8Array): string[] => {
+  if (!('json' in spec)) return []
+  const parsed = parseJsonData(data)
+  if (!parsed) return ['JSON として読めません']
+  return diffJson(spec.json, parsed.value)
 }
 
 // ---- 検証 ----
@@ -461,7 +505,14 @@ export const DEFAULT_RANGE_MS = 1000
 export type StepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
 
 /** 判定に使った（または範囲内に届いた）受信。ノードは名前 */
-export type ObservedMessage = { vt: number; from: string; to: string; bytes: number[] }
+export type ObservedMessage = {
+  vt: number
+  from: string
+  to: string
+  bytes: number[]
+  /** 期待値と違ったところ（json の場合。失敗時の表示用） */
+  diff?: string[]
+}
 
 export type StepResult = {
   section: ScenarioSection
