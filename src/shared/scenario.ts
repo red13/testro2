@@ -502,6 +502,9 @@ export type ScenarioApi = {
  */
 export const DEFAULT_RANGE_MS = 1000
 
+/** until の区切りの受信を待つ上限（仮想時間、ms）。届かなければ打ち切って失敗にする */
+export const UNTIL_LIMIT_MS = 60_000
+
 export type StepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
 
 /** 判定に使った（または範囲内に届いた）受信。ノードは名前 */
@@ -586,9 +589,19 @@ export const describeData = (spec: DataSpec): string => {
   return `json ${JSON.stringify(spec.json)}`
 }
 
+/** until などの受信の条件の要約（例 gw → ctrl json {"status":"stopped"}） */
+export const describePattern = (p: MessagePattern): string => {
+  const route = p.from && p.to ? `${p.from} → ${p.to}` : p.from ? `${p.from} →` : `→ ${p.to}`
+  return p.data ? `${route} ${describeData(p.data)}` : route
+}
+
 /** ステップの要約（画面・結果ファイル用） */
 export const describeStep = (step: ScenarioStep): string => {
   const route = step.op === 'send' || step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`
   const data = step.data ? ` ${describeData(step.data)}` : ''
-  return `${step.op} ${route}${data}`
+  if (step.op === 'send') return `${step.op} ${route}${data}`
+  const range = step.within
+    ? ` within ${step.within.value}${step.within.unit === 'ms' ? 'ms' : ' cycles'}`
+    : step.until ? ` until ${describePattern(step.until)}` : ''
+  return `${step.op} ${route}${data}${range}`
 }
