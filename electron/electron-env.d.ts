@@ -29,4 +29,6 @@ interface Window {
   settings: import('../src/shared/model').SettingsApi
   /** プロジェクト（構成の保持・保存・読み込み）の API */
   project: import('../src/shared/model').ProjectApi
+  /** シナリオ（作成・編集・検証）の API */
+  scenario: import('../src/shared/scenario').ScenarioApi
 }

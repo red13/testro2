@@ -2,7 +2,8 @@
 import { ref, computed } from 'vue'
 import { type DeviceNode, type NodeEdit, type NodeRole, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
 
-const props = defineProps<{ node: DeviceNode }>()
+/** otherNames: ほかのノードの名前（名前の重複を防ぐため） */
+const props = defineProps<{ node: DeviceNode; otherNames: string[] }>()
 const emit = defineEmits<{
   save: [edit: NodeEdit]
   cancel: []
@@ -36,6 +37,7 @@ const port = ref<number | string>(props.node.device.port)
 const errors = computed(() => {
   const list: string[] = []
   if (name.value.trim() === '') list.push('名前を入力してください')
+  else if (props.otherNames.includes(name.value.trim())) list.push('同じ名前のノードがあります（シナリオでノードを名前で指定するため、重複できません）')
   if (host.value.trim() === '') list.push('host を入力してください')
   const p = Number(port.value)
   if (String(port.value).trim() === '' || !Number.isInteger(p) || p < 0 || p > 65535) {

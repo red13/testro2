@@ -12,6 +12,10 @@
   - ノードの役割は **テスト対象**（ユーザーのコードを載せる）と **外部**（シナリオから操作・観測する、システムの外側のデバイス）。外部のノードは枠が点線
   - ノード同士の接続（コネクション）の追加・削除
   - 構成をプロジェクトファイル（`*.testro.json`）に保存・読み込み
+- **シナリオ**（Scenarios 画面）
+  - 要求ごとの確認手順を、前提（given）・操作（when）・結果（then）に分けて YAML で書く
+  - 作成・編集・保存。書き方の誤り（存在しないノード名・不正なステップなど）は、どの区切りの何番目のステップかを表示する
+  - シナリオの実行は今後対応（#23）
 - **ユーザーのコードを動かす**
   - テスト対象のノードに、MSYS2（UCRT64）の gcc でビルドした **ライブラリ（`.a` / `.dll`）** を紐付けると、データを受信したときにライブラリの `on_receive` が呼ばれ、その応答が送信元へ返る
   - Start のたびに、testro2 のデバイスホストとライブラリを gcc でリンクして実行ファイルを作り、ノードごとに別プロセスで動かす（同じライブラリを複数のノードで使っても、変数はノードごとに独立）
@@ -103,6 +107,46 @@ npm run build
 - シミュレーション実行中は Open できません
 - 壊れたファイルや testro2 以外のファイルを開いた場合は、理由を表示して読み込みません（現在の構成はそのまま）
 
+### シナリオ
+
+システムの外側から見える振る舞いが要求どおりかを確かめる手順を、**シナリオ**として書きます。1シナリオ = 1つの YAML ファイルで、プロジェクトファイルと同じフォルダの `scenarios/` に置きます（プロジェクトを保存してから使えます）。
+
+サイドバーの **Scenarios** 画面で、名前を入れて「作成」するとひな形ができます。右側のエディタで直接書き、**保存**（Ctrl+S）します。書いている途中から誤りを下に表示します（誤りがあっても保存はできます）。
+
+```yaml
+version: 1
+id: 6f1c0d2e-...            # 作成時に振られる ID（変えない）
+name: 停止中に開始指令を受けたら起動を通知する
+req: [REQ-012]              # 対応する要求の ID（任意）
+given:                      # 前提を作る（任意）
+  - send:   { from: ctrl, to: gw, json: { cmd: "reset" } }
+  - expect: { from: gw, to: ctrl, json: { status: "idle" } }
+when:                       # 操作
+  - send:   { from: ctrl, to: gw, json: { cmd: "start" } }
+then:                       # 結果
+  - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }
+  - expect_none: { to: alarm }
+```
+
+| 操作 | 内容 | 書ける項目 |
+|---|---|---|
+| `send` | `from` から `to` へデータを送る | `from`・`to`（必須）、データ（必須） |
+| `expect` | 期待する受信が `to` に来ることを確かめる | `to`（必須）、`from`・データ・`within` / `until`（任意） |
+| `expect_none` | 受信が `to` に来ないことを確かめる | `expect` と同じ |
+
+- ノードはプロジェクト内の**名前**で指定します（そのためノード名は重複できません）
+- シナリオから送る・受信を確かめるのは**外部**のノードだけです（`send` の `from`、`expect` / `expect_none` の `to` は外部のノード）。テスト対象のノード同士のやり取りは判定に使いません
+- `send` / `expect` の2つのノードの間にはコネクションが必要です（向きは問いません）
+- データは次のどれか1つで書きます
+
+  | キー | 例 | 内容 |
+  |---|---|---|
+  | `text` | `text: "PING"` | テキスト（UTF-8） |
+  | `bytes` | `bytes: "01 02 ff"` | 16進。`expect` では `**` でその1バイトを問わない（例 `"01 ** ff"`） |
+  | `json` | `json: { cmd: "start" }` | 構造化データ。JSON 文字列（UTF-8）として送る |
+
+- 判定の範囲は `within`（仮想時間で区切る。例 `500ms`・`2s`・`3 cycles`）か `until`（区切りになる受信。例 `until: { from: gw, json: { status: "stopped" } }`）で指定します。範囲の扱い・`json` の部分一致・`expect_none` の判定は、シナリオの実行（#23 ほか）とあわせて対応します
+
 ### 通信ログファイル
 
 サイドバーの **Settings** で、ファイル出力の ON/OFF と保存先を設定できます（既定は ON）。
@@ -143,10 +187,11 @@ npm run build
 ```
 electron/            Electron の main プロセス
   main.ts            ウィンドウ作成・IPC の登録
-  preload.ts         画面に公開する API（window.sim / window.settings / window.project）
+  preload.ts         画面に公開する API（window.sim / window.settings / window.project / window.scenario）
   settings.ts        アプリ設定の保存・読み込み
   project/
     store.ts         構成の正本（検証・変更通知・保存・読み込み）
+    scenarios.ts     シナリオファイル（scenarios/*.yaml）の読み書き
   engine/
     engine.ts        仮想時間の実行エンジン
   host/              デバイスホスト（ユーザーのライブラリを動かす）
