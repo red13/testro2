@@ -499,10 +499,16 @@ export type ScenarioApi = {
 // ---- 実行（#23） ----
 
 /**
- * within / until を書かなかったときの判定範囲（仮想時間、ms）。
- * 「数周期分」にするかどうかは #43 で決める。それまでは固定の値を使う
+ * within / until を書かなかったときの判定範囲（#43）。
+ * 「いま動いている周期タイマーのうち最も長い周期」の DEFAULT_RANGE_CYCLES 周期分。
+ * ただし DEFAULT_RANGE_MS（仮想時間、ms）より短くはしない（周期タイマーがないときも DEFAULT_RANGE_MS）
  */
+export const DEFAULT_RANGE_CYCLES = 3
 export const DEFAULT_RANGE_MS = 1000
+
+/** 既定の判定範囲（ms）。cycle は最も長い周期（周期タイマーがなければ null） */
+export const defaultRangeMs = (cycle: number | null): number =>
+  cycle === null ? DEFAULT_RANGE_MS : Math.max(DEFAULT_RANGE_MS, DEFAULT_RANGE_CYCLES * cycle)
 
 /** until の区切りの受信を待つ上限（仮想時間、ms）。届かなければ打ち切って失敗にする */
 export const UNTIL_LIMIT_MS = 60_000
