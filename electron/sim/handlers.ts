@@ -7,6 +7,9 @@ import { VirtualRunner } from './virtualRunner'
 import { LogWriter } from './logWriter'
 import { libraryTargets, startLibraryNodes, type LibraryNodes, type LibraryOptions } from '../host/libraryNodes'
 import { defaultGccPath } from '../host/build'
+import { VirtualEngine } from '../engine/engine'
+import { runScenario } from './scenarioRunner'
+import type { Scenario, ScenarioRunResult } from '../../src/shared/scenario'
 
 const isArray = (v: unknown): v is unknown[] => Array.isArray(v)
 
@@ -47,6 +50,8 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
     options.library?.() ?? { gcc: defaultGccPath(), buildDir: path.join(os.tmpdir(), 'testro2-host') }
   /** 実行中の通信ログファイル（出力しない設定のときは null） */
   let log: LogWriter | null = null
+  /** 実行中のシナリオの中断（実行していなければ null） */
+  let scenarioAbort: AbortController | null = null
 
   const emit = (e: SimEvent) => {
     log?.event(e)
@@ -93,10 +98,16 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       return mode
     },
 
+    /** シナリオを実行中か */
+    get scenarioRunning(): boolean {
+      return scenarioAbort !== null
+    },
+
     async start(config: SimConfig): Promise<SimStartResult> {
       if (!config || !isArray(config.nodes) || !isArray(config.connections)) {
         throw new Error('構成が不正です（nodes と connections が必要）')
       }
+      if (scenarioAbort) throw new Error('シナリオの実行中は開始できません')
       // 前回のシミュレーションを止めてからログを開く（前回分の停止イベントが混ざらないように）
       await stopCurrent()
       const nextMode = decideMode(config)
@@ -139,6 +150,64 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
 
     async stop(): Promise<void> {
       await stopCurrent()
+    },
+
+    /**
+     * シナリオを実行する（#23）。内部キュー方式の構成だけを、仮想時間で待たずに進める。
+     * 送受信は通常のシミュレーションと同じように通知・記録する。
+     * ライブラリを紐付けたノードは、実行のたびにビルドして起動し、終わったら止める
+     */
+    async runScenario(config: SimConfig, scenario: Scenario, file: string,
+      onProgress?: (result: ScenarioRunResult) => void): Promise<ScenarioRunResult> {
+      if (scenarioAbort) throw new Error('ほかのシナリオを実行中です')
+      if (mode !== null) throw new Error('シミュレーションの実行中はシナリオを実行できません（Stop してください）')
+      if (decideMode(config) !== 'virtual') {
+        throw new Error('シナリオは内部キュー方式の構成でだけ実行できます。コネクションを内部キューにしてください')
+      }
+      const abort = new AbortController()
+      scenarioAbort = abort
+
+      const dir = options.logDir?.() ?? null
+      const runLog = dir ? new LogWriter(dir, config, Date.now(), { virtualTime: true }) : null
+      log = runLog
+      let engine: VirtualEngine | null = null
+      let nodes: LibraryNodes | null = null
+      const failed = (error: string): ScenarioRunResult => ({
+        file, id: scenario.id, name: scenario.name, req: scenario.req, outcome: 'error', startedAt: Date.now(),
+        finishedAt: Date.now(), vt: 0, steps: [], error, logFile: runLog?.filePath ?? null,
+      })
+      try {
+        try {
+          nodes = await startLibraryNodes(config, libraryOptions(), (nodeId, text) =>
+            emit({ type: 'output', at: now(), vt: engine?.now ?? 0, nodeId, text }))
+        } catch (err) {
+          const message = `開始できませんでした: ${(err as Error).message}`
+          runLog?.error(message)
+          const result = failed(message)
+          onProgress?.(result)
+          return result
+        }
+        engine = new VirtualEngine(config, nodes.behaviors)
+        engine.on('event', emit)
+        for (const c of config.connections) emit({ type: 'linkState', at: now(), vt: 0, connectionId: c.id, state: 'open' })
+        const result = await runScenario(engine, config, scenario, {
+          file, logFile: runLog?.filePath ?? null, onProgress, signal: abort.signal,
+        })
+        if (result.error) runLog?.error(result.error)
+        return result
+      } finally {
+        const vt = engine?.now
+        for (const c of config.connections) emit({ type: 'linkState', at: now(), vt: vt ?? 0, connectionId: c.id, state: 'closed' })
+        // デバイスホストは正常終了させる（gcov のカバレッジ出力のため）
+        await nodes?.stop()
+        closeLog(vt)
+        scenarioAbort = null
+      }
+    },
+
+    /** 実行中のシナリオを中断する（実行中のステップの区切りで止まる） */
+    cancelScenario(): void {
+      scenarioAbort?.abort()
     },
 
     async send(connectionId: string, data: SendData): Promise<void> {

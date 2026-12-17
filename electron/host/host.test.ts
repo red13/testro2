@@ -12,6 +12,7 @@ import { LogWriter } from '../sim/logWriter'
 import { VirtualEngine } from '../engine/engine'
 import { startLibraryNodes } from './libraryNodes'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
+import { validateScenario } from '../../src/shared/scenario'
 
 // デバイスホスト（#21）。実際に gcc でユーザーのライブラリ（.a / .dll）とリンクして動かす。
 // gcc は環境変数 TESTRO2_TEST_GCC（Windows の CI では MSYS2 UCRT64 の gcc）、なければ既定の gcc を使う。
@@ -231,6 +232,39 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
     const { config: cfg } = config(library('echo', 'a'), 'tcp')
     const { sim } = newSim()
     await expect(sim.start(cfg)).rejects.toThrow(/内部キュー方式でだけ動かせます/)
+  })
+
+  describe('シナリオの実行（#23）', () => {
+    const scenario = (cfg: SimConfig, expected: string) => validateScenario({
+      version: 1, id: 'id-echo', name: 'echo', req: [],
+      when: [{ send: { from: 'Ext', to: 'Echo', text: 'PING' } }],
+      then: [{ expect: { from: 'Echo', to: 'Ext', text: expected } }],
+    }, cfg).scenario!
+
+    it('ライブラリが応答するシナリオは成功し、期待値を変えると失敗して実際の値が残る', async () => {
+      const { config: cfg } = config(library('echo', 'dll'))
+      const { sim } = newSim()
+
+      const ok = await sim.runScenario(cfg, scenario(cfg, 'PING'), 'echo.yaml')
+      expect(ok.outcome).toBe('passed')
+      expect(ok.steps.map(s => s.status)).toEqual(['passed', 'passed'])
+
+      // 2回目もビルドし直して動く（前回のデバイスホストは止まっている）
+      const ng = await sim.runScenario(cfg, scenario(cfg, 'PONG'), 'echo.yaml')
+      expect(ng.outcome).toBe('failed')
+      expect(ng.steps[1].expected).toBe('Echo → Ext text "PONG"')
+      expect(ng.steps[1].actual?.map(m => text(Uint8Array.from(m.bytes)))).toEqual(['PING'])
+      expect(sim.scenarioRunning).toBe(false)
+    })
+
+    it('ビルドに失敗したら「エラー」', async () => {
+      const { config: cfg } = config(path.join(work, 'missing.dll'))
+      const { sim } = newSim()
+      const result = await sim.runScenario(cfg, scenario(cfg, 'PING'), 'echo.yaml')
+      expect(result.outcome).toBe('error')
+      expect(result.error).toMatch(/「Echo」のライブラリが見つかりません/)
+      expect(sim.scenarioRunning).toBe(false)
+    })
   })
 })
 

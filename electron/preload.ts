@@ -1,6 +1,6 @@
 import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
 import type { ProjectApi, ProjectSnapshot, SettingsApi, SimApi, SimEvent } from '../src/shared/model'
-import type { ScenarioApi } from '../src/shared/scenario'
+import type { ScenarioApi, ScenarioRunResult } from '../src/shared/scenario'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
@@ -60,6 +60,13 @@ const scenario: ScenarioApi = {
   validate: text => ipcRenderer.invoke(SCENARIO_CHANNEL.validate, text),
   create: name => ipcRenderer.invoke(SCENARIO_CHANNEL.create, name),
   remove: file => ipcRenderer.invoke(SCENARIO_CHANNEL.remove, file),
+  run: file => ipcRenderer.invoke(SCENARIO_CHANNEL.run, file),
+  cancel: () => ipcRenderer.invoke(SCENARIO_CHANNEL.cancel),
+  onProgress(listener) {
+    const handler = (_: IpcRendererEvent, result: ScenarioRunResult) => listener(result)
+    ipcRenderer.on(SCENARIO_CHANNEL.progress, handler)
+    return () => ipcRenderer.off(SCENARIO_CHANNEL.progress, handler)
+  },
 }
 
 contextBridge.exposeInMainWorld('scenario', scenario)

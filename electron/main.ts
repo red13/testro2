@@ -7,6 +7,7 @@ import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
 import { defaultGccPath } from './host/build'
+import { formatIssue } from '../src/shared/scenario'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
 
@@ -210,6 +211,24 @@ ipcMain.handle(SCENARIO_CHANNEL.validate, (_, text: string) =>
   parseScenarioText(typeof text === 'string' ? text : '', project.getArchitecture()).issues)
 ipcMain.handle(SCENARIO_CHANNEL.create, (_, name: string) =>
   createScenario(requireScenarioDir(), name, createId(), project.getArchitecture()))
+ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
+  const dir = requireScenarioDir()
+  const architecture = project.getArchitecture()
+  const { scenario, issues } = parseScenarioText(readScenario(dir, file), architecture)
+  if (!scenario) {
+    throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
+  }
+  // 実行中は構成を変えられないようにする（手動のシミュレーションと同じ）
+  project.setLocked(true)
+  try {
+    return await sim.runScenario(architecture, scenario, file, result => {
+      if (win && !win.isDestroyed()) win.webContents.send(SCENARIO_CHANNEL.progress, result)
+    })
+  } finally {
+    project.setLocked(false)
+  }
+})
+ipcMain.handle(SCENARIO_CHANNEL.cancel, () => sim.cancelScenario())
 ipcMain.handle(SCENARIO_CHANNEL.remove, async (_, file: string) => {
   const dir = requireScenarioDir()
   const options = {

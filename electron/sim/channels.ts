@@ -32,4 +32,8 @@ export const SCENARIO_CHANNEL = {
   validate: 'scenario:validate',
   create: 'scenario:create',
   remove: 'scenario:remove',
+  run: 'scenario:run',
+  cancel: 'scenario:cancel',
+  /** main → renderer：実行中のシナリオの進捗 */
+  progress: 'scenario:progress',
 } as const

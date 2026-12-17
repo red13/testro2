@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { nodes, connections, project, saveProject } from '../state/architecture'
-import { type ScenarioIssue, type ScenarioList, formatIssue } from '../shared/scenario'
+import { type ScenarioIssue, type ScenarioList, type StepStatus, OUTCOME_LABEL, SECTION_LABEL, formatBytes, formatIssue } from '../shared/scenario'
+import { scenarioRun, runScenario, cancelScenario } from '../state/scenarioRun'
 
 // シナリオの一覧と、YAML を直接編集するエディタ（#22）。
 // 編集中は少し待ってから main で検証し、誤りの場所（区切り・ステップ番号・行）を一覧で出す
@@ -16,6 +17,8 @@ const error = ref('')
 const notice = ref('')
 const newName = ref('')
 const loaded = ref(false)
+/** 右側に出すもの（エディタか実行結果か） */
+const tab = ref<'edit' | 'result'>('edit')
 
 const api = () => (typeof window !== 'undefined' ? window.scenario : undefined)
 
@@ -24,8 +27,36 @@ const message = (err: unknown) =>
 
 const dirty = computed(() => selected.value !== null && text.value !== savedText.value)
 const current = computed(() => list.value.scenarios.find(s => s.file === selected.value) ?? null)
+const result = computed(() => (selected.value ? scenarioRun.results[selected.value] ?? null : null))
+const running = computed(() => scenarioRun.running !== null)
+/** 実行できるか（保存済みで誤りがない） */
+const runnable = computed(() => current.value !== null && current.value.issues.length === 0 && !dirty.value)
 
-const run = async (action: () => Promise<void>) => {
+const STATUS_ICON: Record<StepStatus, string> = { pending: '○', running: '◌', passed: '✓', failed: '✗', skipped: '–' }
+
+/** 結果のステップを区切りごとにまとめる */
+const resultSections = computed(() => {
+  const r = result.value
+  if (!r) return []
+  return (['given', 'when', 'then'] as const)
+    .map(section => ({ section, label: SECTION_LABEL[section], steps: r.steps.filter(s => s.section === section) }))
+    .filter(g => g.steps.length > 0)
+})
+
+const elapsed = (start?: number, end?: number) => (start === undefined ? '' : `${start}ms${end !== undefined && end !== start ? ` → ${end}ms` : ''}`)
+
+const run = async () => {
+  if (!selected.value || running.value) return
+  if (dirty.value) await save()
+  if (!runnable.value) {
+    error.value = 'シナリオに誤りがあるため実行できません'
+    return
+  }
+  tab.value = 'result'
+  await runScenario(selected.value)
+}
+
+const guard = async (action: () => Promise<void>) => {
   error.value = ''
   try {
     await action()
@@ -34,7 +65,7 @@ const run = async (action: () => Promise<void>) => {
   }
 }
 
-const refresh = () => run(async () => {
+const refresh = () => guard(async () => {
   const s = api()
   if (!s) {
     error.value = 'シナリオは Electron アプリとして起動したときだけ使えます'
@@ -53,16 +84,17 @@ const refresh = () => run(async () => {
 /** 未保存の変更があれば、捨ててよいか確認する */
 const confirmDiscard = () => !dirty.value || window.confirm(`「${selected.value}」への変更は保存されていません。破棄しますか？`)
 
-const open = (file: string) => run(async () => {
+const open = (file: string) => guard(async () => {
   if (file === selected.value || !confirmDiscard()) return
-  const result = await api()!.read(file)
+  const loadedFile = await api()!.read(file)
   selected.value = file
-  text.value = savedText.value = result.text
-  issues.value = result.issues
+  text.value = savedText.value = loadedFile.text
+  issues.value = loadedFile.issues
   notice.value = ''
+  tab.value = scenarioRun.results[file] ? 'result' : 'edit'
 })
 
-const save = () => run(async () => {
+const save = () => guard(async () => {
   if (!selected.value) return
   const content = text.value
   issues.value = await api()!.save(selected.value, content)
@@ -71,7 +103,7 @@ const save = () => run(async () => {
   await refresh()
 })
 
-const create = () => run(async () => {
+const create = () => guard(async () => {
   if (!confirmDiscard()) return
   const file = await api()!.create(newName.value)
   newName.value = ''
@@ -80,7 +112,7 @@ const create = () => run(async () => {
   await open(file)
 })
 
-const remove = () => run(async () => {
+const remove = () => guard(async () => {
   if (!selected.value) return
   if (!(await api()!.remove(selected.value))) return
   selected.value = null
@@ -93,7 +125,7 @@ const remove = () => run(async () => {
 let timer: ReturnType<typeof setTimeout> | undefined
 const validateSoon = () => {
   clearTimeout(timer)
-  timer = setTimeout(() => void run(async () => {
+  timer = setTimeout(() => void guard(async () => {
     if (selected.value) issues.value = await api()!.validate(text.value)
   }), 300)
 }
@@ -139,7 +171,7 @@ onMounted(refresh)
       <span v-if="list.dir" class="dir" :title="list.dir">{{ list.dir }}</span>
     </div>
 
-    <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="error || scenarioRun.error" class="error">{{ error || scenarioRun.error }}</p>
 
     <div v-if="loaded && !list.dir" class="empty">
       <p>シナリオはプロジェクトファイルと同じフォルダの <code>scenarios/</code> に置きます。先にプロジェクトを保存してください。</p>
@@ -162,6 +194,9 @@ onMounted(refresh)
             <span v-if="s.issues.length > 0" class="bad">誤り {{ s.issues.length }} 件</span>
             <span v-else>{{ s.steps }} ステップ</span>
             <span v-for="r in s.req" :key="r" class="req">{{ r }}</span>
+            <span v-if="scenarioRun.results[s.file]" class="outcome" :class="scenarioRun.results[s.file].outcome">
+              {{ OUTCOME_LABEL[scenarioRun.results[s.file].outcome] }}
+            </span>
           </span>
         </button>
       </aside>
@@ -170,12 +205,62 @@ onMounted(refresh)
         <div class="toolbar">
           <span class="file">{{ dirty ? '* ' : '' }}{{ selected }}</span>
           <span v-if="notice" class="notice">{{ notice }}</span>
+          <span class="tabs">
+            <button type="button" :class="{ active: tab === 'edit' }" @click="tab = 'edit'">編集</button>
+            <button type="button" :class="{ active: tab === 'result' }" @click="tab = 'result'">実行結果</button>
+          </span>
           <span class="spacer" />
+          <button v-if="scenarioRun.running === selected" type="button" class="btn danger" @click="cancelScenario">Cancel</button>
+          <button v-else type="button" class="btn run" :disabled="running || (!runnable && !dirty) || issues.length > 0"
+                  :title="issues.length > 0 ? '誤りを直すと実行できます' : ''" @click="run">
+            {{ dirty ? '保存して実行' : '▶ 実行' }}
+          </button>
           <button type="button" class="btn primary" :disabled="!dirty" title="Ctrl+S" @click="save">保存</button>
-          <button type="button" class="btn danger" @click="remove">削除…</button>
+          <button type="button" class="btn danger" :disabled="running" @click="remove">削除…</button>
         </div>
-        <textarea v-model="text" spellcheck="false" wrap="off" @keydown="onKeydown" />
-        <div class="issues" :class="{ ok: issues.length === 0 }">
+
+        <div v-if="tab === 'result'" class="result">
+          <p v-if="!result" class="hint">まだ実行していません。「▶ 実行」で実行します（内部キュー方式の構成で、仮想時間を待たずに進めます）。</p>
+          <template v-else>
+            <div class="summary" :class="result.outcome">
+              <span class="badge">{{ OUTCOME_LABEL[result.outcome] }}</span>
+              <span>{{ result.name }}</span>
+              <span class="spacer" />
+              <span class="meta">仮想時間 {{ result.vt }}ms</span>
+            </div>
+            <p v-if="result.error" class="error">{{ result.error }}</p>
+            <div v-for="g in resultSections" :key="g.section" class="section">
+              <h3>{{ g.label }}</h3>
+              <div v-for="step in g.steps" :key="step.index" class="step" :class="step.status">
+                <div class="step-line">
+                  <span class="icon">{{ STATUS_ICON[step.status] }}</span>
+                  <code>{{ step.label }}</code>
+                  <span class="spacer" />
+                  <span class="meta">{{ elapsed(step.startVt, step.endVt) }}</span>
+                </div>
+                <div v-if="step.status === 'failed' && (step.message || step.expected)" class="detail">
+                  <p v-if="step.message">{{ step.message }}</p>
+                  <table v-if="step.expected !== undefined">
+                    <tbody>
+                      <tr><th>期待値</th><td><code>{{ step.expected }}</code></td></tr>
+                      <tr>
+                        <th>実際の値</th>
+                        <td>
+                          <span v-if="!step.actual || step.actual.length === 0" class="none">（該当する受信なし）</span>
+                          <div v-for="(m, i) in step.actual" :key="i"><code>{{ m.vt }}ms {{ m.from }} → {{ m.to }} {{ formatBytes(m.bytes) }}</code></div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <p v-if="result.logFile" class="meta">通信ログ: {{ result.logFile }}</p>
+          </template>
+        </div>
+
+        <textarea v-if="tab === 'edit'" v-model="text" spellcheck="false" wrap="off" @keydown="onKeydown" />
+        <div v-if="tab === 'edit'" class="issues" :class="{ ok: issues.length === 0 }">
           <p v-if="issues.length === 0">誤りはありません<span v-if="current && !dirty">（{{ current.steps }} ステップ）</span></p>
           <ul v-else>
             <li v-for="(issue, i) in issues" :key="i">{{ formatIssue(issue) }}</li>
@@ -430,5 +515,131 @@ code {
 .error {
   color: #ef4444;
   font-size: 0.9rem;
+}
+
+.tabs {
+  display: inline-flex;
+  margin-left: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.tabs button {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  padding: 4px 12px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.8rem;
+}
+
+.tabs button.active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-main);
+}
+
+.btn.run {
+  border-color: #22c55e;
+  color: #4ade80;
+}
+
+.btn.run:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.15);
+}
+
+.outcome {
+  border-radius: 999px;
+  padding: 0 6px;
+  font-family: inherit;
+}
+
+.outcome.passed { color: #4ade80; }
+.outcome.failed, .outcome.error { color: #f87171; }
+.outcome.cancelled, .outcome.running { color: var(--text-muted); }
+
+.result {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-main);
+}
+
+.badge {
+  border-radius: 6px;
+  padding: 2px 10px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.summary.passed .badge { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+.summary.failed .badge, .summary.error .badge { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.summary.cancelled .badge { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+
+.section h3 {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.step {
+  padding: 4px 0;
+  color: var(--text-main);
+}
+
+.step-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.icon {
+  width: 1em;
+  text-align: center;
+}
+
+.step.passed .icon { color: #4ade80; }
+.step.failed .icon { color: #f87171; }
+.step.running .icon { color: var(--accent); }
+.step.pending, .step.skipped { color: var(--text-muted); }
+
+.detail {
+  margin: 6px 0 4px 24px;
+  padding: 8px 12px;
+  border-left: 2px solid #f87171;
+  background: rgba(239, 68, 68, 0.06);
+  font-size: 0.85rem;
+  color: var(--text-main);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding-right: 12px;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.none {
+  color: var(--text-muted);
 }
 </style>
