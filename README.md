@@ -162,6 +162,32 @@ then:                       # 結果
 - 1つでも失敗したら、残りのステップは実行しません。**Cancel** で中断できます
 - 実行中は、Architecture Editor での Start・送信・構成の変更はできません。送受信は通信ログ（画面下部とファイル）に記録されます
 
+#### 実行結果のファイル
+
+実行のたびに、結果をプロジェクトファイルと同じフォルダの `results/` に JSON で保存します（ファイル名は `日時_シナリオのファイル名.json`。例 `20261218-093015-007_ping.json`）。一覧の前回の結果は、アプリを起動し直してもここから読み込みます。
+
+```json
+{
+  "format": "testro2-scenario-result",
+  "version": 1,
+  "file": "ping.yaml", "id": "6f1c...", "name": "PING を送ると PONG が返る", "req": ["REQ-001"],
+  "outcome": "failed",
+  "startedAt": 1797813015007, "finishedAt": 1797813015120, "vt": 1000,
+  "steps": [
+    { "section": "when", "index": 0, "label": "send ctrl → gw text \"PING\"", "status": "passed", "startVt": 0, "endVt": 0 },
+    { "section": "then", "index": 0, "label": "expect gw → ctrl text \"PONG\"", "status": "failed", "startVt": 0, "endVt": 1000,
+      "message": "1000ms 以内に、条件に合う受信が ctrl に届きませんでした",
+      "expected": "gw → ctrl text \"PONG\"",
+      "actual": [{ "vt": 0, "from": "gw", "to": "ctrl", "bytes": [80, 73, 78, 71] }] }
+  ],
+  "logFile": "C:\\...\\logs\\testro2-....jsonl"
+}
+```
+
+- `outcome`：`passed`（成功）/ `failed`（失敗）/ `cancelled`（中断）/ `error`（実行できなかった。理由は `error`）
+- 各ステップの `status`：`passed` / `failed` / `skipped`（実行しなかった）。時刻は仮想時間（ms）
+- `actual` は、範囲内に届いた比較の対象の受信（`bytes` はバイト列、`json` の失敗には違いの説明 `diff` が付く）
+
 ### 通信ログファイル
 
 サイドバーの **Settings** で、ファイル出力の ON/OFF と保存先を設定できます（既定は ON）。
@@ -207,6 +233,7 @@ electron/            Electron の main プロセス
   project/
     store.ts         構成の正本（検証・変更通知・保存・読み込み）
     scenarios.ts     シナリオファイル（scenarios/*.yaml）の読み書き
+    results.ts       シナリオの実行結果（results/*.json）の保存・読み込み
   engine/
     engine.ts        仮想時間の実行エンジン
   host/              デバイスホスト（ユーザーのライブラリを動かす）
@@ -218,6 +245,7 @@ electron/            Electron の main プロセス
     device.ts        仮想デバイス（TCP サーバー）
     link.ts          コネクション（TCP クライアント）
     manager.ts       デバイスとコネクションの起動・停止・送受信
+    scenarioRunner.ts シナリオの実行と判定
     handlers.ts      IPC から呼ばれる処理
     logWriter.ts     通信ログファイルの書き出し
 samples/             ライブラリのサンプル
