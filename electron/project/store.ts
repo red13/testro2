@@ -44,6 +44,8 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
 
   const nodes: DeviceNode[] = []
   const nodeIds = new Set<string>()
+  // シナリオ（#22）・ライブラリの送信先（#33）はノードを名前で指定するため、名前の重複は認めない
+  const nodeNames = new Set<string>()
   ;(data.nodes as unknown[]).forEach((n, i) => {
     const at = `nodes[${i}]`
     if (!isObject(n)) {
@@ -55,6 +57,7 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (!isNonEmptyString(n.id)) errors.push(`${at}.id がありません`)
     else if (nodeIds.has(n.id)) errors.push(`${at}.id「${n.id}」が重複しています`)
     if (!isNonEmptyString(n.name)) errors.push(`${at}.name がありません`)
+    else if (nodeNames.has(n.name)) errors.push(`ノード名「${n.name}」が重複しています（ノード名は重複しないようにしてください）`)
     if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) errors.push(`${at} の位置（x, y）が数値ではありません`)
     if (!COLORS.includes(n.color as NodeColor)) errors.push(`${at}.color は ${COLORS.join(' / ')} のいずれかです`)
     // role は #34 で追加した項目。書いていない（それより前に保存した）ファイルはテスト対象として扱う
@@ -76,6 +79,7 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (errors.length > before || !device) return
 
     nodeIds.add(n.id as string)
+    nodeNames.add(n.name as string)
     nodes.push({
       id: n.id as string,
       name: n.name as string,

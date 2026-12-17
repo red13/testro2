@@ -3,11 +3,12 @@ import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
-import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL } from './sim/channels'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
 import { defaultGccPath } from './host/build'
-import type { ProjectSnapshot } from '../src/shared/model'
+import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
+import { type ProjectSnapshot, createId } from '../src/shared/model'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -179,6 +180,50 @@ ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
   }
   const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   return result.canceled ? null : result.filePaths[0] ?? null
+})
+
+// ---- シナリオ（#22） ----
+// プロジェクトファイルと同じフォルダの scenarios/ に置く。ノード名などは現在の構成と照らし合わせて検証する
+
+/** シナリオのフォルダ。プロジェクトを保存していなければエラー */
+const requireScenarioDir = (): string => {
+  const file = project.snapshot().filePath
+  if (!file) throw new Error('シナリオを使うには、先にプロジェクトを保存してください（シナリオはプロジェクトファイルと同じフォルダの scenarios/ に置きます）')
+  return scenarioDir(file)
+}
+
+ipcMain.handle(SCENARIO_CHANNEL.list, () => {
+  const file = project.snapshot().filePath
+  if (!file) return { dir: null, scenarios: [] }
+  const dir = scenarioDir(file)
+  return { dir, scenarios: listScenarios(dir, project.getArchitecture()) }
+})
+ipcMain.handle(SCENARIO_CHANNEL.read, (_, file: string) => {
+  const text = readScenario(requireScenarioDir(), file)
+  return { text, issues: parseScenarioText(text, project.getArchitecture()).issues }
+})
+ipcMain.handle(SCENARIO_CHANNEL.save, (_, file: string, text: string) => {
+  saveScenario(requireScenarioDir(), file, text)
+  return parseScenarioText(text, project.getArchitecture()).issues
+})
+ipcMain.handle(SCENARIO_CHANNEL.validate, (_, text: string) =>
+  parseScenarioText(typeof text === 'string' ? text : '', project.getArchitecture()).issues)
+ipcMain.handle(SCENARIO_CHANNEL.create, (_, name: string) =>
+  createScenario(requireScenarioDir(), name, createId(), project.getArchitecture()))
+ipcMain.handle(SCENARIO_CHANNEL.remove, async (_, file: string) => {
+  const dir = requireScenarioDir()
+  const options = {
+    type: 'warning' as const,
+    buttons: ['削除する', 'キャンセル'],
+    defaultId: 1,
+    cancelId: 1,
+    message: `シナリオ「${String(file)}」を削除しますか？`,
+    detail: 'ファイルを削除します。元に戻せません。',
+  }
+  const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+  if (response !== 0) return false
+  deleteScenario(dir, file)
+  return true
 })
 
 // ---- 設定 ----

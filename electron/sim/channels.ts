@@ -24,3 +24,12 @@ export const PROJECT_CHANNEL = {
   changed: 'project:changed',
   chooseLibrary: 'project:chooseLibrary',
 } as const
+
+export const SCENARIO_CHANNEL = {
+  list: 'scenario:list',
+  read: 'scenario:read',
+  save: 'scenario:save',
+  validate: 'scenario:validate',
+  create: 'scenario:create',
+  remove: 'scenario:remove',
+} as const

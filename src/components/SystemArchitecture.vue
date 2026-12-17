@@ -8,6 +8,7 @@ import {
   TRANSPORT_LABEL,
   NODE_ROLE_LABEL,
   createDeviceNode,
+  uniqueNodeName,
   createConnection,
 } from '../shared/model'
 import {
@@ -165,7 +166,7 @@ const addNode = () => {
   const color = colors[Math.floor(Math.random() * colors.length)]
 
   nodes.value.push(createDeviceNode({
-    name: 'New Node',
+    name: uniqueNodeName('New Node', nodes.value.map(n => n.name)),
     x: Math.round(100 + Math.random() * 200),
     y: Math.round(100 + Math.random() * 200),
     color,
@@ -420,6 +421,7 @@ const getActiveLine = () => {
     <NodeEditDialog v-if="editingNode"
                     :key="editingNode.id"
                     :node="editingNode"
+                    :other-names="nodes.filter(n => n.id !== editingNode!.id).map(n => n.name)"
                     @save="saveNodeEdit"
                     @cancel="editingNodeId = null" />
   </div>
