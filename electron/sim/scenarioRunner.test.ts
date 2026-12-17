@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { VirtualEngine, type NodeBehavior } from '../engine/engine'
+import { VirtualEngine, type NodeBehavior, type NodeContext } from '../engine/engine'
 import { runScenario } from './scenarioRunner'
 import { createSimHandlers } from './handlers'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
@@ -278,6 +278,23 @@ describe('runScenario', () => {
       const two = await runScenario(engine2, ids.config, scenarioOf(ids.config, tooShort), { file: 'a.yaml', logFile: null })
       expect(two.steps[1]).toMatchObject({ status: 'failed', endVt: 500 })
       expect(two.steps[1].message).toMatch(/^2 周期（500ms）以内に/)
+    })
+
+    it('省略時は、最も長い周期の 3 周期分。ただし 1000ms より短くはしない（#43）', async () => {
+      const ids = system()
+      const withTimer = (period: number) => ({
+        [ids.gw]: { start: (ctx: NodeContext) => void ctx.every(period, () => {}) } as NodeBehavior,
+      })
+      const steps = { when: [{ send: { from: 'ctrl', to: 'gw', text: 'x' } }], then: [{ expect: { to: 'ctrl', text: 'NONE' } }] }
+      const endOf = async (behaviors: Record<string, NodeBehavior>) => {
+        const r = await runScenario(new VirtualEngine(ids.config, behaviors), ids.config, scenarioOf(ids.config, steps), { file: 'a.yaml', logFile: null })
+        return [r.steps[1].endVt, r.steps[1].message]
+      }
+      expect(await endOf(withTimer(500))).toEqual([1500, '1500ms 以内に、条件に合う受信が ctrl に届きませんでした'])
+      // 3 周期（300ms）は短すぎるので 1000ms
+      expect((await endOf(withTimer(100)))[0]).toBe(1000)
+      // 周期タイマーがなければ 1000ms
+      expect((await endOf({}))[0]).toBe(1000)
     })
 
     it('周期タイマーがないときに cycles を使うとエラー', async () => {

@@ -1,6 +1,5 @@
 import type { SimConfig, SimEvent } from '../../src/shared/model'
 import {
-  DEFAULT_RANGE_MS,
   SCENARIO_SECTIONS,
   UNTIL_LIMIT_MS,
   type MessagePattern,
@@ -10,6 +9,7 @@ import {
   type ScenarioRunResult,
   type ScenarioStep,
   type StepResult,
+  defaultRangeMs,
   describeData,
   describePattern,
   describeStep,
@@ -101,7 +101,7 @@ export const runScenario = async (
    * 判定の範囲（#37）。
    * - within: 仮想時間で区切る。cycles は、いま動いている周期タイマーのうち最も長い周期を1周期とする
    * - until: 区切りになる受信が届くまで（届かなければ UNTIL_LIMIT_MS で打ち切って失敗）
-   * - 省略: 既定の範囲
+   * - 省略: 既定の範囲（最も長い周期の 3 周期分。ただし 1000ms 以上）
    */
   const rangeOf = (step: ExpectStep): { end: VirtualTime; until?: MessagePattern; label: string } => {
     const now = engine.now
@@ -115,7 +115,9 @@ export const runScenario = async (
       return { end: now + ms, label: `${step.within.value} 周期（${ms}ms）以内` }
     }
     if (step.until) return { end: now + UNTIL_LIMIT_MS, until: step.until, label: `「${describePattern(step.until)}」が届くまで` }
-    return { end: now + DEFAULT_RANGE_MS, label: `${DEFAULT_RANGE_MS}ms 以内` }
+    // 省略時（#43）：最も長い周期の数周期分。ただし短くなりすぎないよう、下限を設ける
+    const ms = defaultRangeMs(longestPeriod())
+    return { end: now + ms, label: `${ms}ms 以内` }
   }
 
   /** いま動いている周期タイマーのうち、最も長い周期（なければ null） */

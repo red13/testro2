@@ -3,6 +3,7 @@ import type { Architecture, DeviceNode, NodeRole } from './model'
 import {
   type ScenarioIssue,
   type ScenarioOutcome,
+  defaultRangeMs,
   diffJson,
   encodeData,
   explainMismatch,
@@ -273,5 +274,13 @@ describe('summarizeRequirements（#40）', () => {
     expect(status('passed', 'passed')).toBe('passed')
     expect(status('passed', 'cancelled')).toBe('untested')
     expect(status('error', 'passed')).toBe('untested')
+  })
+})
+
+describe('defaultRangeMs（#43）', () => {
+  it('最も長い周期の 3 周期分。ただし 1000ms 以上。周期がなければ 1000ms', () => {
+    expect(defaultRangeMs(500)).toBe(1500)
+    expect(defaultRangeMs(100)).toBe(1000)
+    expect(defaultRangeMs(null)).toBe(1000)
   })
 })
