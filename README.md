@@ -261,7 +261,7 @@ electron/            Electron の main プロセス
     scenarioRunner.ts シナリオの実行と判定
     handlers.ts      IPC から呼ばれる処理
     logWriter.ts     通信ログファイルの書き出し
-docs/                利用者向けの手順書
+docs/                手順書（シナリオの実行、開発の進めかた）
   scenario-guide.md  シナリオ実行の手順
 samples/             ライブラリのサンプル
 src/                 画面（Vue 3）
@@ -277,6 +277,8 @@ Electron / Vue 3 / TypeScript / Vite / electron-builder
 プロジェクトのひな形（Vue 3 + TypeScript + Vite）の説明は [readme_vue3.md](readme_vue3.md) にあります。
 
 ## 開発の進めかた
+
+issue の作成からリリースまでの流れと決まりごとは [docs/development-process.md](docs/development-process.md) にまとめています。
 
 - 開発は `develop` ブランチで行い、リリース時に `main` へマージします
 - 作業は Issue 単位でブランチを切り（例: `feature/20-log-file`）、`develop` への Pull Request でマージします
