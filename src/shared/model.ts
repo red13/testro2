@@ -184,6 +184,8 @@ export type SimEvent = (
   | { type: 'error'; at: number; nodeId?: string; message: string }
   /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
   | { type: 'output'; at: number; nodeId: string; text: string }
+  /** ライブラリを動かすデバイスホストを起動した（#68。gdb -p <pid> でアタッチするため） */
+  | { type: 'host'; at: number; nodeId: string; pid: number; exe: string }
 ) & { vt?: number }
 
 /**

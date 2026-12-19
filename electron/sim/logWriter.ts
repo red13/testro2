@@ -90,6 +90,9 @@ export class LogWriter {
       case 'output':
         this.line({ ...time, type: 'output', node: this.name(e.nodeId), text: e.text })
         break
+      case 'host':
+        this.line({ ...time, type: 'host', node: this.name(e.nodeId), pid: e.pid, exe: e.exe })
+        break
     }
   }
 

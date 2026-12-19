@@ -266,6 +266,26 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
     expect(lines.filter(l => l.type === 'sent').map(l => `${l.from}->${l.to}`)).toEqual(['Ext->Echo', 'Echo->Ext'])
   })
 
+  it('デバイスホストのプロセス ID と実行ファイルのパスを、イベントと通信ログに出す（#68）', async () => {
+    const { config: cfg } = config(library('echo', 'a'))
+    const { sim, events } = newSim()
+    const { logFile } = await sim.start(cfg)
+    const host = events.find((e): e is Extract<SimEvent, { type: 'host' }> => e.type === 'host')
+    if (!host) throw new Error('host イベントがありません')
+    try {
+      expect(host).toMatchObject({ type: 'host', nodeId: cfg.nodes[1].id, vt: 0 })
+      expect(host.pid).toBeGreaterThan(0)
+      expect(path.basename(host.exe)).toMatch(/^host-Echo(\.exe)?$/)
+      expect(fs.existsSync(host.exe)).toBe(true)
+      // その PID のプロセスが動いている（シグナル 0 は存在の確認だけ）
+      expect(() => process.kill(host.pid, 0)).not.toThrow()
+    } finally {
+      await sim.stop()
+    }
+    const lines = fs.readFileSync(logFile!, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    expect(lines.filter(l => l.type === 'host')).toEqual([{ vt: 0, type: 'host', node: 'Echo', pid: host.pid, exe: host.exe }])
+  })
+
   it('ライブラリの出力・エラー・クラッシュは通信ログに記録され、シミュレーションは続く', async () => {
     const { config: cfg, c } = config(library('misbehave', 'a'))
     const names = Object.fromEntries(cfg.nodes.map(n => [n.id, n.name]))

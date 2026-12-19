@@ -88,11 +88,13 @@ export const createLibraryBehavior = (host: DeviceHost, config: SimConfig): Node
  * ライブラリを紐付けたノードごとに、デバイスホストをビルドして起動し、エンジンの振る舞いを返す。
  * 1つでも失敗したら、起動済みのものを止めてエラーを投げる（エラーはまとめて1つのメッセージにする）
  * @param onOutput ユーザーのコードの出力（1行ずつ）
+ * @param onStarted デバイスホストを起動したとき（プロセス ID と実行ファイルのパス。#68）
  */
 export const startLibraryNodes = async (
   config: SimConfig,
   options: LibraryOptions,
   onOutput: (nodeId: string, text: string) => void,
+  onStarted: (nodeId: string, pid: number, exe: string) => void = () => {},
 ): Promise<LibraryNodes> => {
   const targets = libraryTargets(config)
   const hosts: DeviceHost[] = []
@@ -125,6 +127,7 @@ export const startLibraryNodes = async (
         throw new Error(`「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
       })
       hosts.push(host)
+      onStarted(node.id, host.pid, exe)
       host.on('output', line => onOutput(node.id, line))
       behaviors[node.id] = createLibraryBehavior(host, config)
     }
