@@ -4,6 +4,7 @@ import {
   type ScenarioIssue,
   type ScenarioOutcome,
   defaultRangeMs,
+  describeStep,
   diffJson,
   encodeData,
   explainMismatch,
@@ -127,6 +128,46 @@ describe('validateScenario', () => {
     expect(issues).toEqual([])
     expect(scenario?.then[0]).toEqual({ op: 'expect_none', to: 'alarm', until: { from: 'gw', data: { json: { status: 'stopped' } } } })
     expect(only(withThen({ expect_none: { to: 'alarm', until: {} } })).message).toMatch(/from か to/)
+  })
+
+  describe('順不同グループ unordered（#42）', () => {
+    const group = (extra: Record<string, unknown> = {}) => ({
+      unordered: [
+        { expect: { from: 'gw', to: 'ctrl', text: 'A' } },
+        { expect: { to: 'alarm', text: 'B' } },
+      ],
+      ...extra,
+    })
+
+    it('中の expect と、グループの範囲を読める', () => {
+      const { scenario, issues } = validateScenario(withThen(group({ within: '1s' })), arch())
+      expect(issues).toEqual([])
+      expect(scenario?.then[0]).toEqual({
+        op: 'unordered',
+        expects: [{ from: 'gw', to: 'ctrl', data: { text: 'A' } }, { to: 'alarm', data: { text: 'B' } }],
+        within: { value: 1000, unit: 'ms' },
+      })
+      expect(describeStep(scenario!.then[0])).toBe('unordered [expect gw → ctrl text "A"; expect → alarm text "B"] within 1000ms')
+    })
+
+    it('until もグループに書ける', () => {
+      const { scenario, issues } = validateScenario(withThen(group({ until: { from: 'gw', to: 'ctrl', text: 'END' } })), arch())
+      expect(issues).toEqual([])
+      expect(scenario?.then[0]).toMatchObject({ op: 'unordered', until: { from: 'gw', to: 'ctrl', data: { text: 'END' } } })
+    })
+
+    it('書き方の誤りを、グループの中の何番目かと一緒に報告する', () => {
+      expect(only(withThen({ unordered: [] })).message).toMatch(/expect を1つ以上/)
+      expect(only(withThen({ unordered: { expect: { to: 'ctrl' } } })).message).toMatch(/expect を1つ以上/)
+      const send = only(withThen({ unordered: [{ send: { from: 'ctrl', to: 'gw', text: 'x' } }] }))
+      expect(send).toMatchObject({ section: 'then', index: 0, op: 'unordered の 1 番目' })
+      expect(send.message).toMatch(/expect だけを書けます/)
+      expect(only(withThen({ unordered: [{ expect: { to: 'ctrl', within: '1s' } }] })).message).toMatch(/unordered と同じ高さに/)
+      const target = only(withThen({ unordered: [{ expect: { to: 'ctrl' } }, { expect: { to: 'gw' } }] }))
+      expect(formatIssue(target)).toMatch(/^then の 1 番目（unordered の 2 番目）: to: ノード「gw」はテスト対象です/)
+      expect(only(withThen(group({ extra: 1 }))).message).toMatch(/使えない項目があります: extra/)
+      expect(only(withThen(group({ within: '1s', until: { from: 'gw' } }))).message).toMatch(/同時に書けません/)
+    })
   })
 
   it('全体の項目の誤りを見つける', () => {
