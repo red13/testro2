@@ -13,12 +13,23 @@ export type LibraryOptions = {
    * （コマンドラインからの実行では、アタッチする人がいないので待たない）
    */
   allowWaitDebugger?: boolean
+  /** デバッガのアタッチを待つ時間の上限（ms。#104）。既定 DEBUGGER_WAIT_TIMEOUT_MS（テストで短くするため） */
+  debuggerWaitTimeoutMs?: number
   /** カバレッジを取る（#70。Settings の値）。リンクに -lgcov を足し、Stop のときに1つずつ正常終了させる */
   coverage?: boolean
 }
 
+/**
+ * 「起動時にデバッガを待つ」ノードで、アタッチを待つ時間の上限（#104 で案 C に決定）。
+ * アタッチしなくても、放っておけば Start が失敗として終わる。ブレークポイントを置く準備には足りる長さにする
+ */
+export const DEBUGGER_WAIT_TIMEOUT_MS = 10 * 60_000
+
 /** カバレッジを取るとき、ホストの正常終了を待つ時間（.gcda の書き出しを待つ。強制終了すると .gcda が出ないため） */
 export const COVERAGE_QUIT_TIMEOUT_MS = 30_000
+
+/** 待ち時間の表示（10 分・500ms など） */
+const formatMinutes = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} 分` : `${ms}ms `)
 
 export type LibraryNodes = {
   /** ノードID → エンジンに渡す振る舞い */
@@ -151,15 +162,19 @@ export const startLibraryNodes = async (
       const libDir = node.device.library!.path.replace(/[\\/][^\\/]*$/, '')
       // ユーザーの DLL と gcc の実行時の DLL を見つけられるよう、PATH にそれぞれの場所を足して起動する
       const env = envWithPath([libDir, ...gccBinDir(options.gcc)])
-      // デバッガを待つノードは、ホストに環境変数で伝え、起動の待ち時間の上限をなくす（#69）
+      // デバッガを待つノードは、ホストに環境変数で伝え、起動の待ち時間の上限を長くする（#69・#104）
       const wait = options.allowWaitDebugger === true && node.device.library!.waitDebugger === true
+      const waitMs = options.debuggerWaitTimeoutMs ?? DEBUGGER_WAIT_TIMEOUT_MS
       if (wait) env[WAIT_DEBUGGER_ENV] = '1'
       else delete env[WAIT_DEBUGGER_ENV]
       const host = await DeviceHost.start(exe, {
         env,
-        ...(wait ? { startTimeoutMs: null, onSpawn: (pid: number) => onStarted(node.id, pid, exe, true) } : {}),
+        ...(wait ? { startTimeoutMs: waitMs, onSpawn: (pid: number) => onStarted(node.id, pid, exe, true) } : {}),
       }).catch(err => {
-        throw new Error(`「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
+        const timedOut = wait && /起動しませんでした（応答がありません）/.test((err as Error).message)
+        throw new Error(timedOut
+          ? `「${node.name}」のライブラリを起動できませんでした: ${formatMinutes(waitMs)}以内にデバッガがアタッチされませんでした`
+          : `「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
       })
       hosts.push({ host, nodeId: node.id })
       onStarted(node.id, host.pid, exe, false)

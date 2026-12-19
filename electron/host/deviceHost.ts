@@ -48,7 +48,7 @@ export type DeviceHostOptions = {
   /** 子プロセスの環境変数（PATH に DLL の場所を足すなど） */
   env?: NodeJS.ProcessEnv
   cwd?: string
-  /** 起動を待つ時間の上限（ms）。null は上限なし（デバッガのアタッチを待つとき。#69）。既定 START_TIMEOUT_MS */
+  /** 起動を待つ時間の上限（ms）。null は上限なし。既定 START_TIMEOUT_MS（デバッガを待つときは長くする。#69・#104） */
   startTimeoutMs?: number | null
   /** プロセスを起動した直後（READY を待つ前）に、プロセス ID を知らせる（#69。アタッチ先を先に示すため） */
   onSpawn?: (pid: number) => void

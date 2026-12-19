@@ -102,7 +102,7 @@ const save = () => {
         </label>
       </div>
       <p v-if="role === 'target' && library && waitDebugger" class="role-hint">
-        Start すると、通信ログに出る PID に gdb でアタッチ（gdb -p &lt;PID&gt;）して continue するまで、このノードは動き始めません。testro2_init にもブレークポイントを置けます。コマンドラインからの実行では待ちません
+        Start すると、通信ログに出る PID に gdb でアタッチ（gdb -p &lt;PID&gt;）して continue するまで、このノードは動き始めません。testro2_init にもブレークポイントを置けます。10 分以内にアタッチしないと、Start は失敗として終わります。コマンドラインからの実行では待ちません
       </p>
       <label>
         <span>kind</span>
