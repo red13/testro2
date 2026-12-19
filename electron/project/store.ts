@@ -170,6 +170,19 @@ export const resolveLibraryPaths = (architecture: Architecture, projectFile: str
   }
 }
 
+/**
+ * ファイル選択で選んだライブラリのパスを、保存する形にする（#80）。
+ * プロジェクトを保存済みで、ライブラリがプロジェクトファイルのフォルダの下にあれば、そこからの相対パス
+ * （区切りは / にそろえる。ほかの PC・CI のランナーでも同じ書き方で読めるように）にする。
+ * それ以外（未保存・フォルダの外・別のドライブ）は、選んだ絶対パスのまま
+ */
+export const toProjectRelativePath = (file: string, projectFile: string | null, pathImpl: typeof path = path): string => {
+  if (!projectFile) return file
+  const rel = pathImpl.relative(pathImpl.dirname(projectFile), file)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${pathImpl.sep}`) || pathImpl.isAbsolute(rel)) return file
+  return rel.split(pathImpl.sep).join('/')
+}
+
 /** ノードの位置（x, y）以外が同じか */
 const onlyLayoutChanged = (a: Architecture, b: Architecture): boolean => {
   const withoutLayout = (arch: Architecture) =>

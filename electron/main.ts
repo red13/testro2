@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
-import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths } from './project/store'
+import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
 import { defaultGccPath } from './host/build'
 import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult } from './project/results'
@@ -172,9 +172,14 @@ ipcMain.handle(PROJECT_CHANNEL.open, async () => {
   return { canceled: false, snapshot: project.openFrom(file) }
 })
 ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
+  const projectFile = project.snapshot().filePath
+  // 今のパスが相対パスなら、プロジェクトファイルのフォルダから数えた場所を開く
+  const currentPath = typeof current === 'string' && current
+    ? (projectFile && !path.isAbsolute(current) ? path.resolve(path.dirname(projectFile), current) : current)
+    : ''
   const options: OpenDialogOptions = {
     title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）',
-    defaultPath: typeof current === 'string' && current ? current : app.getPath('documents'),
+    defaultPath: currentPath || (projectFile ? path.dirname(projectFile) : app.getPath('documents')),
     filters: [
       { name: 'ライブラリ (*.a, *.dll)', extensions: ['a', 'dll'] },
       { name: 'すべてのファイル', extensions: ['*'] },
@@ -182,7 +187,9 @@ ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
     properties: ['openFile'],
   }
   const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
-  return result.canceled ? null : result.filePaths[0] ?? null
+  const chosen = result.canceled ? null : result.filePaths[0] ?? null
+  // プロジェクトのフォルダの下なら相対パスで保存する（#80。ほかの PC・CI でも同じ構成で動かすため）
+  return chosen && toProjectRelativePath(chosen, projectFile)
 })
 
 // ---- シナリオ（#22） ----
