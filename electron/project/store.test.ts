@@ -68,6 +68,21 @@ describe('validateArchitecture', () => {
   })
 })
 
+describe('ノード名の重複（#22）', () => {
+  it('同じ名前のノードがあればエラー（シナリオ・ライブラリの送信先で名前を使うため）', () => {
+    expect(firstError({ nodes: [node('a', 'Gw'), node('b', 'Gw')], connections: [] })).toMatch(/ノード名「Gw」が重複/)
+    expect(firstError({ nodes: [node('a', 'Gw'), node('b', 'gw')], connections: [] })).toBeNull()
+  })
+
+  it('名前が重複する構成での更新は受け付けない', () => {
+    const store = new ProjectStore(sample())
+    const next = sample()
+    next.nodes[1].name = next.nodes[0].name
+    expect(() => store.update(next)).toThrow(/重複/)
+    expect(store.getArchitecture()).toEqual(sample())
+  })
+})
+
 describe('ノードの役割（テスト対象 / 外部）', () => {
   it('target / external を受け付け、それ以外はエラー', () => {
     const result = validateArchitecture({ nodes: [{ ...node('a', 'A'), role: 'external' }, node('b', 'B')], connections: [] })

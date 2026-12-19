@@ -1,6 +1,7 @@
 import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
 import type { ProjectApi, ProjectSnapshot, SettingsApi, SimApi, SimEvent } from '../src/shared/model'
-import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL } from './sim/channels'
+import type { ScenarioApi, ScenarioRunResult } from '../src/shared/scenario'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
 const sim: SimApi = {
@@ -50,3 +51,23 @@ const project: ProjectApi = {
 }
 
 contextBridge.exposeInMainWorld('project', project)
+
+// --------- シナリオ ---------
+const scenario: ScenarioApi = {
+  list: () => ipcRenderer.invoke(SCENARIO_CHANNEL.list),
+  read: file => ipcRenderer.invoke(SCENARIO_CHANNEL.read, file),
+  save: (file, text) => ipcRenderer.invoke(SCENARIO_CHANNEL.save, file, text),
+  validate: text => ipcRenderer.invoke(SCENARIO_CHANNEL.validate, text),
+  create: name => ipcRenderer.invoke(SCENARIO_CHANNEL.create, name),
+  remove: file => ipcRenderer.invoke(SCENARIO_CHANNEL.remove, file),
+  run: file => ipcRenderer.invoke(SCENARIO_CHANNEL.run, file),
+  cancel: () => ipcRenderer.invoke(SCENARIO_CHANNEL.cancel),
+  latestResults: () => ipcRenderer.invoke(SCENARIO_CHANNEL.latestResults),
+  onProgress(listener) {
+    const handler = (_: IpcRendererEvent, result: ScenarioRunResult) => listener(result)
+    ipcRenderer.on(SCENARIO_CHANNEL.progress, handler)
+    return () => ipcRenderer.off(SCENARIO_CHANNEL.progress, handler)
+  },
+}
+
+contextBridge.exposeInMainWorld('scenario', scenario)

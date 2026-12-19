@@ -24,3 +24,17 @@ export const PROJECT_CHANNEL = {
   changed: 'project:changed',
   chooseLibrary: 'project:chooseLibrary',
 } as const
+
+export const SCENARIO_CHANNEL = {
+  list: 'scenario:list',
+  read: 'scenario:read',
+  save: 'scenario:save',
+  validate: 'scenario:validate',
+  create: 'scenario:create',
+  remove: 'scenario:remove',
+  run: 'scenario:run',
+  cancel: 'scenario:cancel',
+  latestResults: 'scenario:latestResults',
+  /** main → renderer：実行中のシナリオの進捗 */
+  progress: 'scenario:progress',
+} as const

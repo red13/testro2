@@ -100,6 +100,13 @@ export const createDeviceNode = (
   },
 })
 
+/** names と重ならない名前にする（base、base 2、base 3 …） */
+export const uniqueNodeName = (base: string, names: Iterable<string>): string => {
+  const used = new Set(names)
+  if (!used.has(base)) return base
+  for (let i = 2; ; i++) if (!used.has(`${base} ${i}`)) return `${base} ${i}`
+}
+
 export const createConnection = (from: string, to: string, transport: Transport = 'queue'): Connection => ({
   id: createId(),
   from,

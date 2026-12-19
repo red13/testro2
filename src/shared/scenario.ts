@@ -1,0 +1,678 @@
+// シナリオ（#22）の型・検証・データの照合。renderer と main で共用する（YAML の読み込みは main で行う）
+//
+// 1シナリオ = 1つの YAML ファイル。プロジェクトファイルと同じフォルダの scenarios/ に置く。
+//
+//   version: 1
+//   id: 6f1c...                     # 作成時に振る UUID。名前を変えても履歴とひも付けるため
+//   name: 停止中に開始指令を受けたら起動を通知する
+//   req: [REQ-012]                  # 対応する要求（任意）
+//   given:                          # 前提を作る（任意）
+//     - send:   { from: ctrl, to: gw, json: { cmd: "reset" } }
+//   when:                           # 操作
+//     - send:   { from: ctrl, to: gw, json: { cmd: "start" } }
+//   then:                           # 結果
+//     - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }
+//     - expect_none: { to: alarm }
+//
+// ノードはプロジェクト内の名前で指定する。send / expect / expect_none は、外部（external）のノードの側で書く
+// （send の from、expect / expect_none の to は外部のノード）。
+
+import type { Architecture, DeviceNode } from './model'
+
+/** シナリオファイルの形式のバージョン */
+export const SCENARIO_VERSION = 1
+
+/** シナリオを置くフォルダ（プロジェクトファイルと同じフォルダの下） */
+export const SCENARIO_DIR_NAME = 'scenarios'
+
+export const SCENARIO_SECTIONS = ['given', 'when', 'then'] as const
+export type ScenarioSection = (typeof SCENARIO_SECTIONS)[number]
+
+export const SECTION_LABEL: Record<ScenarioSection, string> = {
+  given: 'given（前提）',
+  when: 'when（操作）',
+  then: 'then（結果）',
+}
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
+/**
+ * データ。種類はキー名で区別する
+ * - bytes: 16進表記（例 "01 02 ff"）。expect では `**` でその1バイトを問わない
+ * - text: テキスト（UTF-8）
+ * - json: 構造化データ。送るときは JSON 文字列（UTF-8）にする。expect では書いたキーだけを比べる（#35）
+ */
+export type DataSpec = { bytes: string } | { text: string } | { json: JsonValue }
+
+export const DATA_KEYS = ['bytes', 'text', 'json'] as const
+
+/** 判定の範囲（#37）。within は仮想時間、until はイベントで区切る */
+export type Within = { value: number; unit: 'ms' | 'cycles' }
+
+/** 受信の条件（expect / expect_none / until） */
+export type MessagePattern = { from?: string; to?: string; data?: DataSpec }
+
+export type SendStep = { op: 'send'; from: string; to: string; data: DataSpec }
+export type ExpectStep = { op: 'expect' | 'expect_none'; from?: string; to: string; data?: DataSpec; within?: Within; until?: MessagePattern }
+export type ScenarioStep = SendStep | ExpectStep
+export type StepOp = ScenarioStep['op']
+
+export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none']
+
+export type Scenario = {
+  version: typeof SCENARIO_VERSION
+  id: string
+  name: string
+  description?: string
+  req: string[]
+  given: ScenarioStep[]
+  when: ScenarioStep[]
+  then: ScenarioStep[]
+}
+
+/** 検証で見つかった誤り。section / index があれば、どの区切りの何番目のステップかを表す */
+export type ScenarioIssue = {
+  section?: ScenarioSection
+  /** ステップの番号（0 始まり） */
+  index?: number
+  op?: string
+  /** YAML の書き方の誤りの行（1 始まり） */
+  line?: number
+  message: string
+}
+
+/** 誤りの場所を含めた、画面・ログに出す文 */
+export const formatIssue = (issue: ScenarioIssue): string => {
+  const where: string[] = []
+  if (issue.line !== undefined) where.push(`${issue.line} 行目`)
+  if (issue.section) {
+    where.push(issue.index !== undefined
+      ? `${issue.section} の ${issue.index + 1} 番目${issue.op ? `（${issue.op}）` : ''}`
+      : issue.section)
+  }
+  return where.length > 0 ? `${where.join(' ')}: ${issue.message}` : issue.message
+}
+
+// ---- データ ----
+
+/** bytes の1バイト。null は `**`（問わない） */
+export type BytePattern = (number | null)[]
+
+/** 16進表記を読む。空白は区切りとして無視する（"0102ff" も "01 02 ff" も可）。不正なら理由を投げる */
+export const parseBytesPattern = (text: string, allowWildcard: boolean): BytePattern => {
+  const compact = text.replace(/\s+/g, '')
+  if (compact.length % 2 !== 0) throw new Error(`bytes「${text}」の桁数が奇数です（1バイト = 16進2桁）`)
+  const out: BytePattern = []
+  for (let i = 0; i < compact.length; i += 2) {
+    const pair = compact.slice(i, i + 2)
+    if (pair === '**') {
+      if (!allowWildcard) throw new Error('send の bytes には ** を使えません')
+      out.push(null)
+    } else if (/^[0-9a-fA-F]{2}$/.test(pair)) {
+      out.push(parseInt(pair, 16))
+    } else {
+      throw new Error(`bytes「${text}」に16進でない「${pair}」があります`)
+    }
+  }
+  return out
+}
+
+/** bytes のパターンと受信データが一致するか（長さも一致すること） */
+export const matchBytes = (pattern: BytePattern, data: Uint8Array): boolean =>
+  pattern.length === data.length && pattern.every((b, i) => b === null || b === data[i])
+
+/** 送るデータをバイト列にする */
+export const encodeData = (spec: DataSpec): Uint8Array => {
+  if ('bytes' in spec) return Uint8Array.from(parseBytesPattern(spec.bytes, false) as number[])
+  if ('text' in spec) return new TextEncoder().encode(spec.text)
+  return new TextEncoder().encode(JSON.stringify(spec.json))
+}
+
+/** json の期待値で「値は問わない（キーがあればよい）」を表す値 */
+export const JSON_WILDCARD = '*'
+
+/**
+ * json の部分一致（#35）。違いを「場所: 期待値 / 実際の値」の形で返す（一致すれば空）。
+ * - オブジェクト：期待値に書いたキーだけを比べる。受信側に余分なキーがあってもよい
+ * - "*"：キーがあれば値は問わない
+ * - 配列：要素の数が同じで、要素ごとに同じ規則で一致すること
+ * - それ以外（文字列・数・真偽・null）：値が同じこと
+ */
+export const diffJson = (expected: JsonValue, actual: unknown, at = '$'): string[] => {
+  if (expected === JSON_WILDCARD) return []
+  const show = (v: unknown) => (v === undefined ? '（なし）' : JSON.stringify(v))
+  const differ = () => [`${at}: 期待値 ${show(expected)} / 実際の値 ${show(actual)}`]
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return differ()
+    return expected.flatMap((e, i) => diffJson(e, actual[i], `${at}[${i}]`))
+  }
+  if (expected !== null && typeof expected === 'object') {
+    if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) return differ()
+    const obj = actual as Record<string, unknown>
+    return Object.entries(expected).flatMap(([key, e]) => {
+      const path = /^[A-Za-z_$][\w$]*$/.test(key) ? `${at}.${key}` : `${at}[${JSON.stringify(key)}]`
+      if (!(key in obj)) return [`${path}: 期待値 ${show(e)} / 実際の値 （キーがない）`]
+      return diffJson(e, obj[key], path)
+    })
+  }
+  return expected === actual ? [] : differ()
+}
+
+/** 受信データを JSON として読む。読めなければ undefined */
+export const parseJsonData = (data: Uint8Array): { value: unknown } | undefined => {
+  try {
+    return { value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) }
+  } catch {
+    return undefined
+  }
+}
+
+/** 受信データが data の指定に一致するか */
+export const matchData = (spec: DataSpec, data: Uint8Array): boolean => {
+  if ('bytes' in spec) return matchBytes(parseBytesPattern(spec.bytes, true), data)
+  if ('text' in spec) return new TextDecoder().decode(data) === spec.text
+  const parsed = parseJsonData(data)
+  return parsed !== undefined && diffJson(spec.json, parsed.value).length === 0
+}
+
+/** 一致しなかった理由（表示用）。json は違ったキーと期待値・実際の値、それ以外は空 */
+export const explainMismatch = (spec: DataSpec, data: Uint8Array): string[] => {
+  if (!('json' in spec)) return []
+  const parsed = parseJsonData(data)
+  if (!parsed) return ['JSON として読めません']
+  return diffJson(spec.json, parsed.value)
+}
+
+// ---- 検証 ----
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+
+/** within（"500ms" / "2s" / "3 cycles"）を読む。不正なら null */
+export const parseWithin = (v: unknown): Within | null => {
+  if (typeof v !== 'string') return null
+  const m = /^\s*(\d+)\s*(ms|s|cycles?)\s*$/.exec(v)
+  if (!m) return null
+  const n = Number(m[1])
+  if (n <= 0) return null
+  if (m[2] === 'ms') return { value: n, unit: 'ms' }
+  if (m[2] === 's') return { value: n * 1000, unit: 'ms' }
+  return { value: n, unit: 'cycles' }
+}
+
+type Ctx = {
+  issues: ScenarioIssue[]
+  section: ScenarioSection
+  index: number
+  op: string
+  /** 名前 → ノード（同じ名前が複数あれば null） */
+  byName: Map<string, DeviceNode | null>
+  /** ノードID の組（どちら向きでも）→ コネクションがある */
+  linked: Set<string>
+}
+
+const push = (ctx: Ctx, message: string) =>
+  ctx.issues.push({ section: ctx.section, index: ctx.index, op: ctx.op, message })
+
+/** ノード名を確かめて、ノードを返す（誤りなら記録して null） */
+const nodeByName = (ctx: Ctx, key: string, name: unknown): DeviceNode | null => {
+  if (!isNonEmptyString(name)) {
+    push(ctx, `${key} にノード名を書いてください`)
+    return null
+  }
+  if (!ctx.byName.has(name)) {
+    push(ctx, `${key}: ノード「${name}」がプロジェクトにありません`)
+    return null
+  }
+  const node = ctx.byName.get(name) ?? null
+  if (!node) push(ctx, `${key}: ノード「${name}」が複数あります（ノード名を重複しないように変えてください）`)
+  return node
+}
+
+const requireExternal = (ctx: Ctx, key: string, node: DeviceNode | null) => {
+  if (node && node.role !== 'external') {
+    push(ctx, `${key}: ノード「${node.name}」はテスト対象です。シナリオから送る・受信を確かめるのは外部のノードだけです`)
+  }
+}
+
+const requireLink = (ctx: Ctx, a: DeviceNode | null, b: DeviceNode | null) => {
+  if (a && b && !ctx.linked.has(`${a.id}\n${b.id}`)) {
+    push(ctx, `ノード「${a.name}」と「${b.name}」の間にコネクションがありません`)
+  }
+}
+
+/** data のキー（bytes / text / json）を読む。ないときは undefined */
+const readData = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean): DataSpec | undefined | null => {
+  const keys = DATA_KEYS.filter(k => k in obj)
+  if (keys.length === 0) return undefined
+  if (keys.length > 1) {
+    push(ctx, `データは ${DATA_KEYS.join(' / ')} のどれか1つだけ書いてください（${keys.join(', ')} があります）`)
+    return null
+  }
+  const key = keys[0]
+  const value = obj[key]
+  if (key === 'bytes') {
+    if (typeof value !== 'string') {
+      push(ctx, 'bytes は16進の文字列で書いてください（例 "01 02 ff"）')
+      return null
+    }
+    try {
+      parseBytesPattern(value, allowWildcard)
+    } catch (err) {
+      push(ctx, (err as Error).message)
+      return null
+    }
+    return { bytes: value }
+  }
+  if (key === 'text') {
+    if (typeof value !== 'string') {
+      push(ctx, 'text は文字列で書いてください')
+      return null
+    }
+    return { text: value }
+  }
+  if (value === undefined) {
+    push(ctx, 'json に値を書いてください')
+    return null
+  }
+  return { json: value as JsonValue }
+}
+
+const checkKeys = (ctx: Ctx, obj: Record<string, unknown>, allowed: readonly string[]) => {
+  const unknown = Object.keys(obj).filter(k => !allowed.includes(k))
+  if (unknown.length > 0) push(ctx, `使えない項目があります: ${unknown.join(', ')}（使えるのは ${allowed.join(', ')}）`)
+}
+
+const PATTERN_KEYS = ['from', 'to', ...DATA_KEYS] as const
+
+/** until の条件を読む */
+const readUntil = (ctx: Ctx, v: unknown): MessagePattern | null => {
+  if (!isObject(v)) {
+    push(ctx, 'until には { from, to, bytes / text / json } の形で、区切りになる受信を書いてください')
+    return null
+  }
+  const before = ctx.issues.length
+  checkKeys(ctx, v, PATTERN_KEYS)
+  if (v.from === undefined && v.to === undefined) push(ctx, 'until には from か to の少なくとも一方を書いてください')
+  const from = v.from !== undefined ? nodeByName(ctx, 'until.from', v.from) : null
+  const to = v.to !== undefined ? nodeByName(ctx, 'until.to', v.to) : null
+  requireLink(ctx, from, to)
+  const data = readData(ctx, v, true)
+  if (ctx.issues.length > before) return null
+  return {
+    ...(from ? { from: from.name } : {}),
+    ...(to ? { to: to.name } : {}),
+    ...(data ? { data } : {}),
+  }
+}
+
+const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
+  if (!isObject(raw) || Object.keys(raw).length !== 1) {
+    push(ctx, `ステップは ${STEP_OPS.join(' / ')} のどれか1つで書いてください（例 - send: { from: ctrl, to: gw, text: "PING" }）`)
+    return null
+  }
+  const op = Object.keys(raw)[0]
+  ctx.op = op
+  const body = raw[op]
+  if (!STEP_OPS.includes(op as StepOp)) {
+    push(ctx, `「${op}」という操作はありません（使えるのは ${STEP_OPS.join(' / ')}）`)
+    return null
+  }
+  if (!isObject(body)) {
+    push(ctx, `${op} の中身を { ... } の形で書いてください`)
+    return null
+  }
+  const before = ctx.issues.length
+
+  if (op === 'send') {
+    checkKeys(ctx, body, PATTERN_KEYS)
+    const from = nodeByName(ctx, 'from', body.from)
+    const to = nodeByName(ctx, 'to', body.to)
+    requireExternal(ctx, 'from', from)
+    if (from && to && from.id === to.id) push(ctx, 'from と to が同じノードです')
+    else requireLink(ctx, from, to)
+    const data = readData(ctx, body, false)
+    if (data === undefined) push(ctx, `send には送るデータ（${DATA_KEYS.join(' / ')}）を書いてください`)
+    if (ctx.issues.length > before || !from || !to || !data) return null
+    return { op: 'send', from: from.name, to: to.name, data }
+  }
+
+  // expect / expect_none
+  checkKeys(ctx, body, [...PATTERN_KEYS, 'within', 'until'])
+  const to = nodeByName(ctx, 'to', body.to)
+  requireExternal(ctx, 'to', to)
+  const from = body.from !== undefined ? nodeByName(ctx, 'from', body.from) : null
+  if (from && to && from.id === to.id) push(ctx, 'from と to が同じノードです')
+  else requireLink(ctx, from, to)
+  const data = readData(ctx, body, true)
+  let within: Within | undefined
+  let until: MessagePattern | undefined
+  if (body.within !== undefined && body.until !== undefined) push(ctx, 'within と until は同時に書けません')
+  if (body.within !== undefined) {
+    const w = parseWithin(body.within)
+    if (!w) push(ctx, `within「${String(body.within)}」が読めません（例 500ms / 2s / 3 cycles）`)
+    else within = w
+  }
+  if (body.until !== undefined) until = readUntil(ctx, body.until) ?? undefined
+  if (ctx.issues.length > before || !to) return null
+  return {
+    op: op as ExpectStep['op'],
+    ...(from ? { from: from.name } : {}),
+    to: to.name,
+    ...(data ? { data } : {}),
+    ...(within ? { within } : {}),
+    ...(until ? { until } : {}),
+  }
+}
+
+export type ScenarioValidation = { scenario: Scenario | null; issues: ScenarioIssue[] }
+
+const TOP_KEYS = ['version', 'id', 'name', 'description', 'req', ...SCENARIO_SECTIONS]
+
+/**
+ * YAML から読み込んだシナリオを、プロジェクトの構成と照らし合わせて検証する。
+ * 誤りがなければ scenario を返す（誤りがあれば null）
+ */
+export const validateScenario = (data: unknown, architecture: Architecture): ScenarioValidation => {
+  const issues: ScenarioIssue[] = []
+  if (!isObject(data)) return { scenario: null, issues: [{ message: 'シナリオは「キー: 値」の形（YAML のマップ）で書いてください' }] }
+
+  const unknown = Object.keys(data).filter(k => !TOP_KEYS.includes(k))
+  if (unknown.length > 0) issues.push({ message: `使えない項目があります: ${unknown.join(', ')}` })
+  if (data.version !== SCENARIO_VERSION) issues.push({ message: `version は ${SCENARIO_VERSION} です` })
+  if (!isNonEmptyString(data.id)) issues.push({ message: 'id がありません' })
+  if (!isNonEmptyString(data.name)) issues.push({ message: 'name がありません' })
+  if (data.description !== undefined && typeof data.description !== 'string') issues.push({ message: 'description は文字列で書いてください' })
+  const req = data.req ?? []
+  if (!Array.isArray(req) || !req.every(isNonEmptyString)) issues.push({ message: 'req は要求 ID の配列で書いてください（例 [REQ-012]）' })
+
+  // 名前で引けるようにする（同じ名前のノードは引けないようにする）
+  const byName = new Map<string, DeviceNode | null>()
+  for (const n of architecture.nodes) byName.set(n.name, byName.has(n.name) ? null : n)
+  const linked = new Set<string>()
+  for (const c of architecture.connections) {
+    linked.add(`${c.from}\n${c.to}`)
+    linked.add(`${c.to}\n${c.from}`)
+  }
+
+  const sections = {} as Record<ScenarioSection, ScenarioStep[]>
+  for (const section of SCENARIO_SECTIONS) {
+    sections[section] = []
+    const raw = data[section]
+    if (raw === undefined || raw === null) {
+      if (section !== 'given') issues.push({ section, message: `${section} にステップを1つ以上書いてください` })
+      continue
+    }
+    if (!Array.isArray(raw)) {
+      issues.push({ section, message: `${section} はステップの配列（- で始まる行）で書いてください` })
+      continue
+    }
+    if (raw.length === 0 && section !== 'given') issues.push({ section, message: `${section} にステップを1つ以上書いてください` })
+    raw.forEach((step, index) => {
+      const ctx: Ctx = { issues, section, index, op: '', byName, linked }
+      const s = readStep(ctx, step)
+      if (s) sections[section].push(s)
+    })
+  }
+
+  if (issues.length > 0) return { scenario: null, issues }
+  return {
+    scenario: {
+      version: SCENARIO_VERSION,
+      id: data.id as string,
+      name: data.name as string,
+      ...(typeof data.description === 'string' ? { description: data.description } : {}),
+      req: req as string[],
+      ...sections,
+    },
+    issues,
+  }
+}
+
+/** 新しいシナリオのひな形（YAML） */
+export const scenarioTemplate = (id: string, name: string, architecture: Architecture): string => {
+  const quote = (s: string) => JSON.stringify(s)
+  const external = architecture.nodes.find(n => n.role === 'external')
+  const peer = external && architecture.connections
+    .map(c => (c.from === external.id ? c.to : c.to === external.id ? c.from : null))
+    .map(id => architecture.nodes.find(n => n.id === id))
+    .find(n => n !== undefined)
+  const from = quote(external?.name ?? '外部ノード')
+  const to = quote(peer?.name ?? 'テスト対象ノード')
+  return [
+    `version: ${SCENARIO_VERSION}`,
+    `id: ${id}`,
+    `name: ${quote(name)}`,
+    'req: []',
+    '# given:   # 前提を作る（任意）',
+    'when:',
+    `  - send:   { from: ${from}, to: ${to}, text: "PING" }`,
+    'then:',
+    `  - expect: { from: ${to}, to: ${from}, text: "PONG" }`,
+    '',
+  ].join('\n')
+}
+
+// ---- 画面（renderer）とのやりとり ----
+
+/** シナリオ一覧の1件 */
+export type ScenarioSummary = {
+  /** scenarios/ の中のファイル名 */
+  file: string
+  /** 読めなければ null */
+  id: string | null
+  name: string | null
+  req: string[]
+  /** ステップの数（誤りがあれば 0） */
+  steps: number
+  issues: ScenarioIssue[]
+}
+
+export type ScenarioList = {
+  /** シナリオを置くフォルダ。プロジェクトを保存していなければ null（シナリオを使えない） */
+  dir: string | null
+  scenarios: ScenarioSummary[]
+}
+
+/** preload が window.scenario として公開する API。ファイルは scenarios/ の中のファイル名で指定する */
+export type ScenarioApi = {
+  list(): Promise<ScenarioList>
+  read(file: string): Promise<{ text: string; issues: ScenarioIssue[] }>
+  /** 内容をそのまま保存し、検証の結果を返す（誤りがあっても保存する） */
+  save(file: string, text: string): Promise<ScenarioIssue[]>
+  /** 保存せずに検証する（編集中の表示用） */
+  validate(text: string): Promise<ScenarioIssue[]>
+  /** ひな形から新しいシナリオを作り、ファイル名を返す */
+  create(name: string): Promise<string>
+  /** 確認してから削除する。削除したら true */
+  remove(file: string): Promise<boolean>
+  /** 保存済みのシナリオを実行し、終わったら結果を返す。途中経過は onProgress で届く */
+  run(file: string): Promise<ScenarioRunResult>
+  /** 実行中のシナリオを中断する */
+  cancel(): Promise<void>
+  /** シナリオのファイル名 → 保存済みの最新の結果（プロジェクトを保存していなければ空） */
+  latestResults(): Promise<Record<string, ScenarioRunResult>>
+  /** 実行の進捗を購読する。戻り値で購読解除 */
+  onProgress(listener: (result: ScenarioRunResult) => void): () => void
+}
+
+// ---- 実行（#23） ----
+
+/**
+ * within / until を書かなかったときの判定範囲（#43）。
+ * 「いま動いている周期タイマーのうち最も長い周期」の DEFAULT_RANGE_CYCLES 周期分。
+ * ただし DEFAULT_RANGE_MS（仮想時間、ms）より短くはしない（周期タイマーがないときも DEFAULT_RANGE_MS）
+ */
+export const DEFAULT_RANGE_CYCLES = 3
+export const DEFAULT_RANGE_MS = 1000
+
+/** 既定の判定範囲（ms）。cycle は最も長い周期（周期タイマーがなければ null） */
+export const defaultRangeMs = (cycle: number | null): number =>
+  cycle === null ? DEFAULT_RANGE_MS : Math.max(DEFAULT_RANGE_MS, DEFAULT_RANGE_CYCLES * cycle)
+
+/** until の区切りの受信を待つ上限（仮想時間、ms）。届かなければ打ち切って失敗にする */
+export const UNTIL_LIMIT_MS = 60_000
+
+export type StepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
+
+/** 判定に使った（または範囲内に届いた）受信。ノードは名前 */
+export type ObservedMessage = {
+  vt: number
+  from: string
+  to: string
+  bytes: number[]
+  /** 期待値と違ったところ（json の場合。失敗時の表示用） */
+  diff?: string[]
+}
+
+export type StepResult = {
+  section: ScenarioSection
+  /** 区切りの中での番号（0 始まり） */
+  index: number
+  /** 画面に出すステップの要約（例 send ctrl → gw text "PING"） */
+  label: string
+  status: StepStatus
+  /** ステップを始めた・終えた仮想時間（ms） */
+  startVt?: number
+  endVt?: number
+  /** 失敗の理由 */
+  message?: string
+  /** 期待した内容（失敗時の表示用） */
+  expected?: string
+  /** 範囲内に届いた、比較の対象になった受信（失敗時の表示用） */
+  actual?: ObservedMessage[]
+}
+
+/**
+ * シナリオの結果
+ * - passed: すべてのステップが成功
+ * - failed: when / then のステップが失敗（要求の不合格）
+ * - precondition: given のステップが失敗（前提を作れなかった。要求の不合格ではない。#40）
+ * - cancelled: 途中で中断した
+ * - error: 実行できなかった（ビルドの失敗、無限往復など）
+ */
+export type ScenarioOutcome = 'running' | 'passed' | 'failed' | 'precondition' | 'cancelled' | 'error'
+
+export type ScenarioRunResult = {
+  file: string
+  id: string
+  name: string
+  req: string[]
+  outcome: ScenarioOutcome
+  /** 実時間（epoch ms） */
+  startedAt: number
+  finishedAt?: number
+  /** 終えた時点の仮想時間（ms） */
+  vt: number
+  steps: StepResult[]
+  /** outcome が error のときの理由 */
+  error?: string
+  /** この実行の通信ログファイル（出力しない設定なら null） */
+  logFile: string | null
+  /** この結果を保存したファイル（#38。保存前・保存できなかったときはなし） */
+  resultFile?: string
+}
+
+/** 結果を置くフォルダ（プロジェクトファイルと同じフォルダの下） */
+export const RESULT_DIR_NAME = 'results'
+export const RESULT_FORMAT = 'testro2-scenario-result'
+export const RESULT_FORMAT_VERSION = 1
+
+/**
+ * 結果ファイル（results/日時_シナリオ名.json）の中身（#38）。
+ * 実行1回の ScenarioRunResult に、形式の名前とバージョンを付けたもの
+ */
+export type ScenarioResultFile = { format: typeof RESULT_FORMAT; version: typeof RESULT_FORMAT_VERSION } & ScenarioRunResult
+
+export const OUTCOME_LABEL: Record<ScenarioOutcome, string> = {
+  running: '実行中',
+  passed: '成功',
+  failed: '失敗',
+  precondition: '前提エラー',
+  cancelled: '中断',
+  error: 'エラー',
+}
+
+// ---- 要求ごとの集計（#40） ----
+
+/**
+ * 要求の結果
+ * - passed: その要求のシナリオがすべて成功
+ * - failed: 失敗したシナリオがある（要求の不合格）
+ * - precondition: 失敗はないが、前提を作れなかったシナリオがある
+ * - untested: 失敗・前提エラーはないが、まだ成功していないシナリオがある（未実行・中断・エラー・誤りがある）
+ */
+export type RequirementStatus = 'passed' | 'failed' | 'precondition' | 'untested'
+
+export const REQUIREMENT_STATUS_LABEL: Record<RequirementStatus, string> = {
+  passed: '合格',
+  failed: '不合格',
+  precondition: '前提エラー',
+  untested: '未テスト',
+}
+
+export type RequirementSummary = {
+  req: string
+  status: RequirementStatus
+  /** その要求に対応するシナリオと、最新の結果（未実行なら null） */
+  scenarios: { file: string; name: string; outcome: ScenarioOutcome | null }[]
+}
+
+/** シナリオの一覧と最新の結果から、要求 ID ごとの結果をまとめる（要求 ID の順） */
+export const summarizeRequirements = (
+  scenarios: { file: string; name: string | null; req: string[] }[],
+  results: Record<string, { outcome: ScenarioOutcome } | undefined>,
+): RequirementSummary[] => {
+  const byReq = new Map<string, RequirementSummary['scenarios']>()
+  for (const s of scenarios) {
+    for (const req of s.req) {
+      const list = byReq.get(req) ?? []
+      list.push({ file: s.file, name: s.name ?? s.file, outcome: results[s.file]?.outcome ?? null })
+      byReq.set(req, list)
+    }
+  }
+  const statusOf = (outcomes: (ScenarioOutcome | null)[]): RequirementStatus => {
+    if (outcomes.includes('failed')) return 'failed'
+    if (outcomes.includes('precondition')) return 'precondition'
+    return outcomes.every(o => o === 'passed') ? 'passed' : 'untested'
+  }
+  return [...byReq.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([req, list]) => ({ req, status: statusOf(list.map(s => s.outcome)), scenarios: list }))
+}
+
+/** 受信したバイト列を、表示用の文字列にする（UTF-8 の文字として読めればテキスト、読めなければ16進） */
+export const formatBytes = (bytes: ArrayLike<number>): string => {
+  const data = Uint8Array.from(bytes as ArrayLike<number>)
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+    // eslint-disable-next-line no-control-regex
+    if (!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) return JSON.stringify(text)
+  } catch {
+    // 16進で出す
+  }
+  return Array.from(data, b => b.toString(16).padStart(2, '0')).join(' ')
+}
+
+export const describeData = (spec: DataSpec): string => {
+  if ('bytes' in spec) return `bytes "${spec.bytes}"`
+  if ('text' in spec) return `text ${JSON.stringify(spec.text)}`
+  return `json ${JSON.stringify(spec.json)}`
+}
+
+/** until などの受信の条件の要約（例 gw → ctrl json {"status":"stopped"}） */
+export const describePattern = (p: MessagePattern): string => {
+  const route = p.from && p.to ? `${p.from} → ${p.to}` : p.from ? `${p.from} →` : `→ ${p.to}`
+  return p.data ? `${route} ${describeData(p.data)}` : route
+}
+
+/** ステップの要約（画面・結果ファイル用） */
+export const describeStep = (step: ScenarioStep): string => {
+  const route = step.op === 'send' || step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`
+  const data = step.data ? ` ${describeData(step.data)}` : ''
+  if (step.op === 'send') return `${step.op} ${route}${data}`
+  const range = step.within
+    ? ` within ${step.within.value}${step.within.unit === 'ms' ? 'ms' : ' cycles'}`
+    : step.until ? ` until ${describePattern(step.until)}` : ''
+  return `${step.op} ${route}${data}${range}`
+}

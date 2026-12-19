@@ -8,6 +8,7 @@ import {
   TRANSPORT_LABEL,
   NODE_ROLE_LABEL,
   createDeviceNode,
+  uniqueNodeName,
   createConnection,
 } from '../shared/model'
 import {
@@ -20,13 +21,15 @@ import {
   openProject,
 } from '../state/architecture'
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
+import { scenarioRun } from '../state/scenarioRun'
 import NodeEditDialog from './NodeEditDialog.vue'
 import SendDataPanel from './SendDataPanel.vue'
 import CommLogPanel from './CommLogPanel.vue'
 import { commLog } from '../state/commLog'
 
 // 実行中（開始・停止の処理中も含む）は構成を変更できない
-const locked = computed(() => simulation.status !== 'stopped')
+// シナリオの実行中も、手動の Start・送信・構成の変更はできない
+const locked = computed(() => simulation.status !== 'stopped' || scenarioRun.running !== null)
 const isRunning = computed(() => simulation.status === 'running')
 const modeLabel = computed(() => (simulation.mode === 'virtual' ? '仮想時間' : 'TCP'))
 
@@ -165,7 +168,7 @@ const addNode = () => {
   const color = colors[Math.floor(Math.random() * colors.length)]
 
   nodes.value.push(createDeviceNode({
-    name: 'New Node',
+    name: uniqueNodeName('New Node', nodes.value.map(n => n.name)),
     x: Math.round(100 + Math.random() * 200),
     y: Math.round(100 + Math.random() * 200),
     color,
@@ -325,10 +328,11 @@ const getActiveLine = () => {
       <span v-if="project.error" class="sim-error" :title="project.error">{{ project.error }}</span>
       <span v-else-if="simulation.error" class="sim-error" :title="simulation.error">{{ simulation.error }}</span>
       <span v-else-if="isRunning" class="sim-status">● Running（{{ modeLabel }}）</span>
+      <span v-else-if="scenarioRun.running" class="sim-status">● シナリオ実行中</span>
       <button class="btn" :disabled="locked" @click="addNode">+ Add Node</button>
       <button class="btn"
               :class="isRunning ? 'btn-stop' : 'btn-primary'"
-              :disabled="simulation.status === 'starting' || simulation.status === 'stopping'"
+              :disabled="simulation.status === 'starting' || simulation.status === 'stopping' || scenarioRun.running !== null"
               @click="toggleSimulation">{{ startButtonLabel }}</button>
     </div>
 
@@ -420,6 +424,7 @@ const getActiveLine = () => {
     <NodeEditDialog v-if="editingNode"
                     :key="editingNode.id"
                     :node="editingNode"
+                    :other-names="nodes.filter(n => n.id !== editingNode!.id).map(n => n.name)"
                     @save="saveNodeEdit"
                     @cancel="editingNodeId = null" />
   </div>

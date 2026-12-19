@@ -259,3 +259,23 @@ describe('VirtualEngine', () => {
     expect(errors[0]).toMatch(/周期 は 1 以上の整数/)
   })
 })
+
+describe('periods（#37）', () => {
+  it('動いている周期タイマーの周期を返し、取り消したものは除く', async () => {
+    let cancel: (() => void) | undefined
+    const behaviors: Record<string, NodeBehavior> = {
+      a: {
+        start(ctx) {
+          ctx.every(100, () => {})
+          cancel = ctx.every(250, () => {})
+        },
+      },
+    }
+    const engine = new VirtualEngine({ nodes: [{ id: 'a' } as never], connections: [] }, behaviors)
+    expect(engine.periods()).toEqual([])
+    await engine.runUntil(0)
+    expect(engine.periods().sort()).toEqual([100, 250])
+    cancel!()
+    expect(engine.periods()).toEqual([100])
+  })
+})

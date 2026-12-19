@@ -1,7 +1,7 @@
 {
   "name": "testro2",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,6 +16,7 @@
     "@vitejs/plugin-vue": "^5.0.4",
     "electron": "^30.0.1",
     "electron-builder": "^24.13.3",
+    "js-yaml": "^4.1.1",
     "sharp": "^0.34.5",
     "typescript": "^5.2.2",
     "vite": "^5.1.6",

@@ -10,11 +10,12 @@ import archIcon from './assets/icons/icon_architecture.png'
 import appLogo from './assets/app_logo.png'
 import SystemArchitecture from './components/SystemArchitecture.vue'
 import SettingsView from './components/SettingsView.vue'
+import ScenarioView from './components/ScenarioView.vue'
 
 const activeMenu = ref('play')
 
 const menuItems = [
-  { id: 'play', icon: playIcon, label: 'Run Tests' },
+  { id: 'play', icon: playIcon, label: 'Scenarios' },
   { id: 'architecture', icon: archIcon, label: 'System Architecture' },
   { id: 'success', icon: successIcon, label: 'Successes' },
   { id: 'bug', icon: bugIcon, label: 'Bugs found' },
@@ -49,7 +50,7 @@ const menuItems = [
       </div>
     </div>
 
-    <div class="dashboard-card" v-if="activeMenu !== 'architecture' && activeMenu !== 'settings'">
+    <div class="dashboard-card" v-if="activeMenu !== 'play' && activeMenu !== 'architecture' && activeMenu !== 'settings'">
       <h2 style="font-size: 1.2rem; font-weight: 500; margin-bottom: 16px; color: var(--text-main);">
         <span v-if="activeMenu === 'play'">Ready to execute Test Suite</span>
         <span v-else-if="activeMenu === 'success'">Passed Tests Overview</span>
@@ -71,6 +72,8 @@ const menuItems = [
 
     <!-- Graphical Editor -->
     <SystemArchitecture v-if="activeMenu === 'architecture'" />
+
+    <ScenarioView v-if="activeMenu === 'play'" />
 
     <SettingsView v-if="activeMenu === 'settings'" />
   </div>
