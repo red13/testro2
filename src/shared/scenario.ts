@@ -89,8 +89,19 @@ export type ScenarioIssue = {
   op?: string
   /** YAML の書き方の誤りの行（1 始まり） */
   line?: number
+  /**
+   * 'warning' は注意（#92）。保存・実行はできる。省略は誤り（直すまで実行できない）
+   */
+  level?: 'warning'
   message: string
 }
+
+/** 注意か（誤りではない） */
+export const isWarning = (issue: ScenarioIssue): boolean => issue.level === 'warning'
+/** 誤りだけ（注意を除く） */
+export const errorsOf = (issues: ScenarioIssue[]): ScenarioIssue[] => issues.filter(i => !isWarning(i))
+/** 注意だけ */
+export const warningsOf = (issues: ScenarioIssue[]): ScenarioIssue[] => issues.filter(isWarning)
 
 /** 誤りの場所を含めた、画面・ログに出す文 */
 export const formatIssue = (issue: ScenarioIssue): string => {
@@ -428,11 +439,35 @@ const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
 
 export type ScenarioValidation = { scenario: Scenario | null; issues: ScenarioIssue[] }
 
+export const EXPECT_NONE_ORDER_WARNING =
+  'expect の後の expect_none は、その expect で使った受信より先に届いた受信を見逃します。' +
+  '「来てはいけない受信」を確かめるなら、expect より前に書いてください' +
+  '（受けた後に来ないことを確かめたいなら、このままで構いません）'
+
+/**
+ * expect_none を、send を挟まずに expect / unordered の後に書いていたら注意を返す（#92）。
+ * expect_none は、前の expect で使った受信より後に届いたものだけを見るため、その expect より先に届いた受信を見逃す（#90）。
+ * 前の expect と expect_none の間に send があれば、send の後の受信はすべて見るので注意しない。
+ * 判定の位置は区切り（given / when / then）をまたいで続くので、区切りをまたいでも見る
+ */
+export const expectNoneOrderWarnings = (sections: Record<ScenarioSection, ScenarioStep[]>): ScenarioIssue[] => {
+  const warnings: ScenarioIssue[] = []
+  let afterExpect = false
+  for (const section of SCENARIO_SECTIONS) {
+    sections[section].forEach((step, index) => {
+      if (step.op === 'send') afterExpect = false
+      else if (step.op === 'expect' || step.op === 'unordered') afterExpect = true
+      else if (afterExpect) warnings.push({ section, index, op: step.op, level: 'warning', message: EXPECT_NONE_ORDER_WARNING })
+    })
+  }
+  return warnings
+}
+
 const TOP_KEYS = ['version', 'id', 'name', 'description', 'req', ...SCENARIO_SECTIONS]
 
 /**
  * YAML から読み込んだシナリオを、プロジェクトの構成と照らし合わせて検証する。
- * 誤りがなければ scenario を返す（誤りがあれば null）
+ * 誤りがなければ scenario を返す（誤りがあれば null）。issues には、誤りのほかに注意（level: 'warning'）も入る
  */
 export const validateScenario = (data: unknown, architecture: Architecture): ScenarioValidation => {
   const issues: ScenarioIssue[] = []
@@ -477,6 +512,8 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
   }
 
   if (issues.length > 0) return { scenario: null, issues }
+  // 注意（#92）は、誤りがないときだけ調べる。注意があっても scenario は返す（保存・実行できる）
+  issues.push(...expectNoneOrderWarnings(sections))
   return {
     scenario: {
       version: SCENARIO_VERSION,

@@ -8,7 +8,10 @@ import {
   diffJson,
   encodeData,
   explainMismatch,
+  errorsOf,
+  expectNoneOrderWarnings,
   formatIssue,
+  isWarning,
   matchBytes,
   matchData,
   parseBytesPattern,
@@ -41,9 +44,10 @@ const example = () => ({
     { expect: { from: 'gw', to: 'ctrl', json: { status: 'idle' } } },
   ],
   when: [{ send: { from: 'ctrl', to: 'gw', json: { cmd: 'start' } } }],
+  // expect_none は expect より前に書く（#90・#92）
   then: [
-    { expect: { from: 'gw', to: 'ctrl', json: { status: 'running' }, within: '500ms' } },
     { expect_none: { to: 'alarm' } },
+    { expect: { from: 'gw', to: 'ctrl', json: { status: 'running' }, within: '500ms' } },
   ],
 })
 
@@ -66,8 +70,8 @@ describe('validateScenario', () => {
     expect(scenario?.given).toHaveLength(2)
     expect(scenario?.when[0]).toEqual({ op: 'send', from: 'ctrl', to: 'gw', data: { json: { cmd: 'start' } } })
     expect(scenario?.then).toEqual([
-      { op: 'expect', from: 'gw', to: 'ctrl', data: { json: { status: 'running' } }, within: { value: 500, unit: 'ms' } },
       { op: 'expect_none', to: 'alarm' },
+      { op: 'expect', from: 'gw', to: 'ctrl', data: { json: { status: 'running' } }, within: { value: 500, unit: 'ms' } },
     ])
   })
 
@@ -192,6 +196,64 @@ describe('validateScenario', () => {
       'then の 1 番目（expect）: to: ノード「y」がプロジェクトにありません',
       'then の 2 番目（expect_none）: to: ノード「gw」はテスト対象です。シナリオから送る・受信を確かめるのは外部のノードだけです',
     ])
+  })
+})
+
+describe('expect の後の expect_none の注意（#92）', () => {
+  const warningsFor = (sections: { given?: unknown[]; when?: unknown[]; then: unknown[] }) => {
+    const { scenario, issues } = validateScenario({ ...example(), given: [], when: [{ send: { from: 'ctrl', to: 'gw', text: 'GO' } }], ...sections }, arch())
+    // 注意があっても、誤りはなく、実行できる（scenario が返る）
+    expect(errorsOf(issues)).toEqual([])
+    expect(scenario).not.toBeNull()
+    return issues.map(i => ({ ...i, text: formatIssue(i) }))
+  }
+
+  it('send を挟まずに expect の後に書いた expect_none に、注意を出す', () => {
+    const issues = warningsFor({ then: [{ expect: { to: 'ctrl' } }, { expect_none: { to: 'alarm' } }] })
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toMatchObject({ section: 'then', index: 1, op: 'expect_none', level: 'warning' })
+    expect(isWarning(issues[0])).toBe(true)
+    expect(issues[0].text).toMatch(/^then の 2 番目（expect_none）: expect の後の expect_none は/)
+  })
+
+  it('unordered の後も注意する。expect_none が続けば、それぞれに注意する', () => {
+    const issues = warningsFor({
+      then: [{ unordered: [{ expect: { to: 'ctrl' } }] }, { expect_none: { to: 'alarm' } }, { expect_none: { to: 'ctrl' } }],
+    })
+    expect(issues.map(i => i.index)).toEqual([1, 2])
+  })
+
+  it('expect より前の expect_none、send を挟んだ expect_none には注意しない', () => {
+    expect(warningsFor({ then: [{ expect_none: { to: 'alarm' } }, { expect: { to: 'ctrl' } }] })).toEqual([])
+    expect(warningsFor({
+      then: [{ expect: { to: 'ctrl' } }, { send: { from: 'ctrl', to: 'gw', text: 'AGAIN' } }, { expect_none: { to: 'alarm' } }],
+    })).toEqual([])
+  })
+
+  it('判定の位置は区切りをまたいで続くので、区切りをまたいでも注意する', () => {
+    const issues = warningsFor({
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'GO' } }, { expect: { to: 'ctrl' } }],
+      then: [{ expect_none: { to: 'alarm' } }],
+    })
+    expect(issues).toMatchObject([{ section: 'then', index: 0, level: 'warning' }])
+    // given の expect の後でも、when の send を挟めば注意しない
+    expect(warningsFor({ given: [{ expect: { to: 'ctrl' } }], then: [{ expect_none: { to: 'alarm' } }] })).toEqual([])
+  })
+
+  it('誤りがあるときは注意を調べない（誤りだけを返す）', () => {
+    const { scenario, issues } = validateScenario({
+      ...example(),
+      then: [{ expect: { to: 'nobody' } }, { expect_none: { to: 'alarm' } }],
+    }, arch())
+    expect(scenario).toBeNull()
+    expect(issues.every(i => !isWarning(i))).toBe(true)
+  })
+
+  it('expectNoneOrderWarnings は、読み込んだステップから直接調べられる', () => {
+    const step = (op: 'send' | 'expect' | 'expect_none') =>
+      op === 'send' ? { op, from: 'ctrl', to: 'gw', data: { text: 'x' } } : { op, to: 'ctrl' }
+    expect(expectNoneOrderWarnings({ given: [], when: [step('send')], then: [step('expect'), step('expect_none')] } as never))
+      .toHaveLength(1)
   })
 })
 
