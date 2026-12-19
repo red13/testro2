@@ -92,6 +92,7 @@ npm run build
 2. MSYS2 の UCRT64 環境の gcc で `.a` または `.dll` にビルドする（[`samples/echo`](samples/echo)、周期送信の例は [`samples/periodic`](samples/periodic) を参照）
    - `.dll` でも、`testro2_send` などを使うために追加のファイルやオプションは要りません（これらの関数は、実行時にデバイスホストから探して呼びます）
 3. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」でファイルを選ぶ
+   - パスは、プロジェクトファイルのフォルダからの相対パス（例 `lib/libecu.a`）でも書けます。プロジェクトをリポジトリに置いて、別の PC や CI でも同じ構成で動かすときは相対パスにしてください
 4. gcc が既定の場所（`C:\msys64\ucrt64\bin\gcc.exe`）にない場合は、**Settings** の「ライブラリ」で指定する
 5. コネクションを内部キューにして Start する（ライブラリは内部キュー方式でだけ動く）
 
@@ -209,6 +210,100 @@ then:                       # 結果
 - 各ステップの `status`：`passed` / `failed` / `skipped`（実行しなかった）。時刻は仮想時間（ms）
 - `actual` は、範囲内に届いた比較の対象の受信（`bytes` はバイト列、`json` の失敗には違いの説明 `diff` が付く）
 - `source` は、実行したときのシナリオの内容（YAML）
+
+#### コマンドラインからの実行（CI 向け）
+
+インストールした testro2 に `run` と引数を付けて起動すると、画面を出さずにシナリオを実行し、終了コードで合否を返して終わります。CI（GitHub Actions など）でシナリオを自動で回すときに使います。
+
+```sh
+testro2.exe run <プロジェクトファイル> [--scenario <シナリオのファイル名>]...
+```
+
+- `--scenario`（`-s`）を省略すると、`scenarios/` のシナリオをすべて実行します（ファイル名の順に1つずつ）。複数指定できます
+- 実行のしかたと判定は、画面での実行と同じです。結果は標準出力に出し（シナリオごとの合否、失敗したステップと期待値・実際の値、最後に件数のまとめ）、画面での実行と同じく `results/` にも保存します
+- gcc の場所と通信ログの出力先は、アプリの **Settings** の値を使います（設定していなければ既定値。gcc は `C:\msys64\ucrt64\bin\gcc.exe`）
+- 書き方に誤りのあるシナリオは実行せず、「実行できなかった」として数えます
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | すべて成功 |
+| 1 | 失敗したシナリオがある |
+| 2 | 失敗はないが、前提エラー（given の失敗）のシナリオがある |
+| 3 | 実行できなかったものがある（引数・プロジェクトの誤り、シナリオの書き方の誤り、ビルドの失敗など） |
+
+複数が当てはまるときは 3 → 1 → 2 の順に優先します。
+
+```
+testro2: C:\work\system\system.testro.json のシナリオを 2 件実行します
+✗ 失敗  ping.yaml  PING を送ると PONG が返る（仮想時間 1000ms）
+    then の 1 番目: expect gw → ctrl text "PONG"
+      1000ms 以内に、条件に合う受信が ctrl に届きませんでした
+      期待値  : gw → ctrl text "PONG"
+      実際の値: 0ms gw → ctrl "PING"
+✓ 成功  door.yaml  ドアを開けると通知する（仮想時間 1000ms）
+
+成功 1 / 失敗 1 / 前提エラー 0 / 実行できなかった 0（合計 2）
+```
+
+testro2 は画面のアプリとして作られているため、Windows のコマンドプロンプトや PowerShell から直接起動すると、終わるのを待たずに戻り、標準出力も表示されません。終わるまで待って、出力と終了コードを受け取るには、PowerShell で次のように起動します。
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\testro2\testro2.exe"   # 既定のインストール先
+$p = Start-Process $exe -ArgumentList 'run', '"C:\work\system\system.testro.json"' `
+  -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+Get-Content out.txt, err.txt
+"終了コード: $($p.ExitCode)"
+```
+
+##### GitHub Actions で回す例
+
+プロジェクト（プロジェクトファイル・`scenarios/`・ライブラリ）を置いたリポジトリで、Windows のランナーを使って実行する例です。MSYS2 はランナーに入っているもの（`C:\msys64`）を使うので、gcc の場所を設定しなくても動きます。
+
+```yaml
+name: シナリオ
+on: [push, pull_request]
+jobs:
+  scenario:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # MSYS2（UCRT64）の gcc。ランナーに入っている C:\msys64 を使う（testro2 の既定の gcc の場所）
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          release: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      # testro2 を入れる（GitHub Release のインストーラーを、画面を出さずに実行する）
+      - name: Install testro2
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo red13/testro2 --pattern '*-Setup.exe' --output testro2-setup.exe
+          Start-Process .\testro2-setup.exe -ArgumentList '/S' -Wait
+
+      # ライブラリをビルドする手順があればここに書く（例: MSYS2 のシェルで make）
+
+      - name: Run scenarios
+        shell: pwsh
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\testro2\testro2.exe"
+          $p = Start-Process $exe -ArgumentList 'run', 'system.testro.json' `
+            -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Get-Content out.txt, err.txt
+          exit $p.ExitCode
+
+      # 結果ファイルを残す
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scenario-results
+          path: results/
+```
+
+- ライブラリのパスは、プロジェクトファイルのフォルダからの相対パスにしておきます（絶対パスだと、ランナーでは見つかりません）
 
 ### 通信ログファイル
 

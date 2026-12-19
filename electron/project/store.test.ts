@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ProjectStore, parseProjectFile, serializeProject, validateArchitecture } from './store'
+import { ProjectStore, parseProjectFile, resolveLibraryPaths, serializeProject, validateArchitecture } from './store'
 import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
 
 const node = (id: string, name: string, x = 0, y = 0) =>
@@ -130,6 +130,26 @@ describe('ライブラリの紐付け', () => {
   it('ライブラリを指定していないノードには library が付かない', () => {
     const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
     expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)
+  })
+})
+
+describe('ライブラリの相対パス（#74）', () => {
+  const withLib = (p: string): Architecture => ({ nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: p } } }], connections: [] })
+  const libOf = (a: Architecture) => a.nodes[0].device.library?.path
+
+  it('相対パスは、プロジェクトファイルのフォルダから数える', () => {
+    const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+    expect(libOf(resolveLibraryPaths(withLib('lib/libecu.a'), projectFile))).toBe(path.join(os.tmpdir(), 'work', 'lib', 'libecu.a'))
+    expect(libOf(resolveLibraryPaths(withLib('../build/libecu.dll'), projectFile))).toBe(path.join(os.tmpdir(), 'build', 'libecu.dll'))
+  })
+
+  it('絶対パス（Windows の書き方も）・未保存のプロジェクト・ライブラリなしのノードはそのまま', () => {
+    const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+    const abs = path.join(os.tmpdir(), 'libecu.a')
+    expect(libOf(resolveLibraryPaths(withLib(abs), projectFile))).toBe(abs)
+    expect(libOf(resolveLibraryPaths(withLib('C:\\work\\libecu.a'), projectFile))).toBe('C:\\work\\libecu.a')
+    expect(libOf(resolveLibraryPaths(withLib('lib/libecu.a'), null))).toBe('lib/libecu.a')
+    expect(resolveLibraryPaths(sample(), projectFile)).toEqual(sample())
   })
 })
 

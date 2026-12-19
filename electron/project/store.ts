@@ -152,6 +152,24 @@ export const parseProjectFile = (text: string): Architecture => {
   return result.architecture
 }
 
+/**
+ * ライブラリのパスのうち相対パスのものを、プロジェクトファイルのフォルダからのパスにする（#74）。
+ * プロジェクトをリポジトリに置いて、別の PC（CI のランナーなど）でも同じ構成で動かせるようにするため。
+ * プロジェクトを保存していなければ（projectFile が null）そのまま返す
+ */
+export const resolveLibraryPaths = (architecture: Architecture, projectFile: string | null): Architecture => {
+  if (!projectFile) return architecture
+  const base = path.dirname(projectFile)
+  return {
+    ...architecture,
+    nodes: architecture.nodes.map(n => {
+      const lib = n.device.library?.path
+      if (!lib || path.isAbsolute(lib) || path.win32.isAbsolute(lib)) return n
+      return { ...n, device: { ...n.device, library: { path: path.resolve(base, lib) } } }
+    }),
+  }
+}
+
 /** ノードの位置（x, y）以外が同じか */
 const onlyLayoutChanged = (a: Architecture, b: Architecture): boolean => {
   const withoutLayout = (arch: Architecture) =>
