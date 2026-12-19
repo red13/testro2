@@ -1,7 +1,8 @@
 import { ipcRenderer, contextBridge, type IpcRendererEvent } from 'electron'
 import type { ProjectApi, ProjectSnapshot, SettingsApi, SimApi, SimEvent } from '../src/shared/model'
 import type { ScenarioApi, ScenarioRunResult } from '../src/shared/scenario'
-import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALYTICS_CHANNEL } from './sim/channels'
+import type { AnalyticsApi } from '../src/shared/analytics'
 
 // --------- シミュレーション用の API だけを renderer に公開する ---------
 const sim: SimApi = {
@@ -73,3 +74,11 @@ const scenario: ScenarioApi = {
 }
 
 contextBridge.exposeInMainWorld('scenario', scenario)
+
+// --------- Analytics & Reports（#97） ---------
+const analytics: AnalyticsApi = {
+  get: () => ipcRenderer.invoke(ANALYTICS_CHANNEL.get),
+  exportMarkdown: () => ipcRenderer.invoke(ANALYTICS_CHANNEL.exportMarkdown),
+}
+
+contextBridge.exposeInMainWorld('analytics', analytics)

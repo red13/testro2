@@ -11,6 +11,7 @@ import appLogo from './assets/app_logo.png'
 import SystemArchitecture from './components/SystemArchitecture.vue'
 import SettingsView from './components/SettingsView.vue'
 import ScenarioView from './components/ScenarioView.vue'
+import AnalyticsView from './components/AnalyticsView.vue'
 
 const activeMenu = ref('play')
 
@@ -50,7 +51,7 @@ const menuItems = [
       </div>
     </div>
 
-    <div class="dashboard-card" v-if="activeMenu !== 'play' && activeMenu !== 'architecture' && activeMenu !== 'settings'">
+    <div class="dashboard-card" v-if="activeMenu !== 'play' && activeMenu !== 'architecture' && activeMenu !== 'settings' && activeMenu !== 'results'">
       <h2 style="font-size: 1.2rem; font-weight: 500; margin-bottom: 16px; color: var(--text-main);">
         <span v-if="activeMenu === 'play'">Ready to execute Test Suite</span>
         <span v-else-if="activeMenu === 'success'">Passed Tests Overview</span>
@@ -76,5 +77,7 @@ const menuItems = [
     <ScenarioView v-if="activeMenu === 'play'" />
 
     <SettingsView v-if="activeMenu === 'settings'" />
+
+    <AnalyticsView v-if="activeMenu === 'results'" />
   </div>
 </template>

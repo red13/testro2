@@ -40,3 +40,9 @@ export const SCENARIO_CHANNEL = {
   /** main → renderer：実行中のシナリオの進捗 */
   progress: 'scenario:progress',
 } as const
+
+/** Analytics & Reports（#97） */
+export const ANALYTICS_CHANNEL = {
+  get: 'analytics:get',
+  exportMarkdown: 'analytics:exportMarkdown',
+} as const

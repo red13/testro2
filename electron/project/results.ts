@@ -56,7 +56,7 @@ export const readResult = (file: string): ScenarioRunResult | null => {
 }
 
 /** フォルダの中の結果ファイルをすべて読む（フォルダがなければ空。testro2 の結果ファイルでないものは除く） */
-const readAll = (dir: string): ScenarioRunResult[] => {
+export const readAll = (dir: string): ScenarioRunResult[] => {
   let names: string[]
   try {
     names = fs.readdirSync(dir).filter(n => n.endsWith('.json'))
