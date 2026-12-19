@@ -4,12 +4,15 @@ import {
   UNTIL_LIMIT_MS,
   type MessagePattern,
   type ExpectStep,
+  type GroupExpect,
   type ObservedMessage,
   type Scenario,
   type ScenarioRunResult,
   type ScenarioStep,
   type StepResult,
+  type UnorderedStep,
   defaultRangeMs,
+  describeCondition as describeGroupCondition,
   describeData,
   describePattern,
   describeStep,
@@ -26,6 +29,7 @@ import type { VirtualEngine, VirtualTime } from '../engine/engine'
 // - expect は、判定の範囲の終わりまで時刻を進めながら、外部のノードに届いた受信を
 //   前のステップで使った受信の次から順に見て、条件に合うものを探す（書いた順に来ること）
 // - expect_none は、判定の範囲の終わりまで時刻を進め、条件に合う受信が届かなければ成功
+// - unordered（順不同グループ）は、中の expect がすべて範囲内に届けば成功（届く順番は問わない）
 // - 判定の範囲は within（仮想時間）・until（区切りの受信まで）・省略（既定の範囲）のどれか
 // - 1つでも失敗したら、残りのステップは実行しない
 //
@@ -103,7 +107,7 @@ export const runScenario = async (
    * - until: 区切りになる受信が届くまで（届かなければ UNTIL_LIMIT_MS で打ち切って失敗）
    * - 省略: 既定の範囲（最も長い周期の 3 周期分。ただし 1000ms 以上）
    */
-  const rangeOf = (step: ExpectStep): { end: VirtualTime; until?: MessagePattern; label: string } => {
+  const rangeOf = (step: Pick<ExpectStep, 'within' | 'until'>): { end: VirtualTime; until?: MessagePattern; label: string } => {
     const now = engine.now
     if (step.within?.unit === 'ms') return { end: now + step.within.value, label: `${step.within.value}ms 以内` }
     if (step.within?.unit === 'cycles') {
@@ -134,7 +138,7 @@ export const runScenario = async (
    * 範囲を決め、範囲の終わり（until なら区切りの受信）まで、stop が true を返すまで時刻を進める。
    * 範囲内の受信（前のステップで使った受信より後のもの）の位置を返す
    */
-  const observe = async (step: ExpectStep, stop: (inRange: number[]) => boolean) => {
+  const observe = async (step: Pick<ExpectStep, 'within' | 'until'>, stop: (inRange: number[]) => boolean) => {
     const range = rangeOf(step)
     /** until の区切りの受信の位置（まだ届いていなければ -1） */
     let untilAt = -1
@@ -159,7 +163,7 @@ export const runScenario = async (
 
   const route = (step: ExpectStep) => (step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`)
   const describeCondition = (step: ExpectStep) => `${route(step)} ${step.data ? describeData(step.data) : '（データは問わない）'}`
-  const isCandidate = (step: ExpectStep, m: ObservedMessage) => matchesPattern({ from: step.from, to: step.to }, m)
+  const isCandidate = (step: GroupExpect, m: ObservedMessage) => matchesPattern({ from: step.from, to: step.to }, m)
 
   /**
    * expect：範囲内に、条件に合う受信が to に届けば成功（受信は書いた順に使う）
@@ -214,6 +218,56 @@ export const runScenario = async (
     r.actual = hits
   }
 
+  /**
+   * 順不同グループ（#42）の受信の割り当てを探す。
+   * グループの expect ごとに、条件に合う受信を1つずつ、重ならないように選ぶ（最大マッチング）。
+   * 戻り値は expect ごとの受信の位置（割り当てられなければ undefined）
+   */
+  const assignGroup = (expects: GroupExpect[], indexes: number[]): (number | undefined)[] => {
+    const candidates = expects.map(e => indexes.filter(i => matchesPattern(e, received[i])))
+    const owner = new Map<number, number>() // 受信の位置 → expect の番号
+    const tryAssign = (k: number, seen: Set<number>): boolean => {
+      for (const i of candidates[k]) {
+        if (seen.has(i)) continue
+        seen.add(i)
+        const other = owner.get(i)
+        if (other === undefined || tryAssign(other, seen)) {
+          owner.set(i, k)
+          return true
+        }
+      }
+      return false
+    }
+    expects.forEach((_, k) => tryAssign(k, new Set()))
+    const assigned: (number | undefined)[] = expects.map(() => undefined)
+    for (const [i, k] of owner) assigned[k] = i
+    return assigned
+  }
+
+  /**
+   * unordered（#42）：範囲内に、グループの expect がすべて届けば成功（届く順番は問わない）。
+   * 次のステップは、グループで使った受信のうち最後のものの次から見る
+   */
+  const runUnordered = async (step: UnorderedStep, r: StepResult) => {
+    const complete = (indexes: number[]) => assignGroup(step.expects, indexes).every(i => i !== undefined)
+    const { range, indexes, untilReached } = await observe(step, complete)
+    const assigned = assignGroup(step.expects, indexes)
+    if (assigned.every(i => i !== undefined)) {
+      cursor = Math.max(...(assigned as number[])) + 1
+      r.status = 'passed'
+      return
+    }
+    if (aborted()) return
+    const missing = step.expects.filter((_, k) => assigned[k] === undefined)
+    r.status = 'failed'
+    const head = range.until && !untilReached
+      ? `区切りの受信（${describePattern(range.until)}）が ${UNTIL_LIMIT_MS}ms 以内に届かず、`
+      : `${range.label}に、`
+    r.message = `${head}順不同グループの ${step.expects.length} 件のうち ${missing.length} 件の受信が届きませんでした`
+    r.expected = missing.map(describeGroupCondition).join(' / ')
+    r.actual = indexes.map(i => received[i]).filter(m => step.expects.some(e => isCandidate(e, m)))
+  }
+
   try {
     // ノードの開始処理（ライブラリの testro2_init など）を済ませる
     await engine.runUntil(0)
@@ -231,6 +285,8 @@ export const runScenario = async (
         r.status = 'passed'
       } else if (step.op === 'expect') {
         await runExpect(step, r)
+      } else if (step.op === 'unordered') {
+        await runUnordered(step, r)
       } else {
         await runExpectNone(step, r)
       }
