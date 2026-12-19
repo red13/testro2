@@ -55,6 +55,26 @@ npm run build
 
 ## 使いかた
 
+### 最初の構成（ゾーン型の E/E アーキテクチャ）
+
+プロジェクトを開いていないときは、自動車の E/E アーキテクチャ（ゾーン型）を模した構成で始まります。
+
+```
+ [Tester]                      ← 診断ツール（外部）
+    │
+  [CGW]                        ← セントラルゲートウェイ（テスト対象）
+   ╱   ╲
+[ZoneFront] [ZoneRear]         ← ゾーン ECU（テスト対象）
+  │    │        │
+[Switch] [Lamp] [DoorLock]     ← スイッチ・ランプ・ドアロック（外部）
+```
+
+- コネクションはすべて内部キューです（1 対 1 の接続なので、CAN のようなバスではなく、ゾーン型の中心の Ethernet などを模しています）
+- テスト対象の3ノードに [red13/testro2-library-sample](https://github.com/red13/testro2-library-sample) のサンプルライブラリ（`cgw`・`zone_front`・`zone_rear`）を紐付けると、ランプ点灯・ドア解錠・診断の流れを動かせます。サンプルのシナリオと試しかたは [`samples/zonal`](samples/zonal/README.md) にあります
+- 自分の構成を作るときは、ノードを消したり足したりして変えてください
+
+### 構成を作って動かす
+
 1. サイドバーの **System Architecture** を開く
 2. **+ Add Node** でノードを追加し、右クリック →「Edit Configuration」で名前やデバイス情報を設定する
    - port を `0` にすると、起動時に空いているポートが自動で割り当てられる
@@ -415,7 +435,7 @@ electron/            Electron の main プロセス
     logWriter.ts     通信ログファイルの書き出し
 docs/                手順書（シナリオの実行、開発の進めかた）
   scenario-guide.md  シナリオ実行の手順
-samples/             ライブラリのサンプル
+samples/             ライブラリのサンプル（echo・periodic）と、ゾーン型の構成のサンプルのシナリオ（zonal）
 src/                 画面（Vue 3）
   components/        画面の部品
   state/             画面の状態（構成・シミュレーション・通信ログ）

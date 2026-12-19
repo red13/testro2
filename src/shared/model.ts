@@ -129,15 +129,44 @@ export type SimConfig = {
 export type Architecture = SimConfig
 
 /** 新しく起動したときの構成 */
+/**
+ * 新しいプロジェクトの構成（#64）。自動車の E/E アーキテクチャ（ゾーン型）を模している。
+ *
+ *    [Tester]                     診断ツール（外部）
+ *       │
+ *     [CGW]                       セントラルゲートウェイ（テスト対象）
+ *     ╱   ╲
+ * [ZoneFront] [ZoneRear]          ゾーン ECU（テスト対象）
+ *   │    │        │
+ * [Switch] [Lamp] [DoorLock]      スイッチ・ランプ・ドアロック（外部）
+ *
+ * コネクションは 1 対 1 なので、CAN のようなバスではなく、ゾーン型の中心（Ethernet などの 1 対 1 の接続）を模す。
+ * ノード名はシナリオやライブラリ（red13/testro2-library-sample の cgw・zone_front・zone_rear）で使うため、英数字の短い名前にする
+ */
 export const createDefaultArchitecture = (): Architecture => {
-  const nodes = [
-    createDeviceNode({ name: 'Test Runner', x: 200, y: 150, color: 'primary', role: 'external', device: { kind: 'Runner' } }),
-    createDeviceNode({ name: 'Testee', x: 500, y: 100, color: 'secondary', device: { kind: 'ECU' } }),
-    createDeviceNode({ name: 'Stub', x: 500, y: 250, color: 'accent', device: { kind: 'Stub' } }),
-  ]
+  const external = (name: string, kind: string, x: number, y: number) =>
+    createDeviceNode({ name, x, y, color: 'primary', role: 'external', device: { kind } })
+  const target = (name: string, kind: string, x: number, y: number, color: NodeColor) =>
+    createDeviceNode({ name, x, y, color, role: 'target', device: { kind } })
+
+  const tester = external('Tester', 'Tester', 360, 30)
+  const cgw = target('CGW', 'Gateway', 360, 170, 'accent')
+  const zoneFront = target('ZoneFront', 'ZoneECU', 180, 310, 'secondary')
+  const zoneRear = target('ZoneRear', 'ZoneECU', 540, 310, 'secondary')
+  const sw = external('Switch', 'Sensor', 60, 450)
+  const lamp = external('Lamp', 'Actuator', 280, 450)
+  const doorLock = external('DoorLock', 'Actuator', 540, 450)
+
   return {
-    nodes,
-    connections: [createConnection(nodes[0].id, nodes[1].id), createConnection(nodes[1].id, nodes[2].id)],
+    nodes: [tester, cgw, zoneFront, zoneRear, sw, lamp, doorLock],
+    connections: [
+      createConnection(tester.id, cgw.id),
+      createConnection(cgw.id, zoneFront.id),
+      createConnection(cgw.id, zoneRear.id),
+      createConnection(sw.id, zoneFront.id),
+      createConnection(zoneFront.id, lamp.id),
+      createConnection(zoneRear.id, doorLock.id),
+    ],
   }
 }
 

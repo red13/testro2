@@ -96,9 +96,20 @@ describe('ノードの役割（テスト対象 / 外部）', () => {
     expect(parseProjectFile(JSON.stringify(old)).nodes[0].role).toBe('target')
   })
 
-  it('既定の構成では、Test Runner が外部、それ以外がテスト対象', () => {
+  it('既定の構成（ゾーン型）では、CGW とゾーン ECU がテスト対象、それ以外が外部（#64）', () => {
     const roles = new ProjectStore().getArchitecture().nodes.map(n => `${n.name}:${n.role}`)
-    expect(roles).toEqual(['Test Runner:external', 'Testee:target', 'Stub:target'])
+    expect(roles).toEqual([
+      'Tester:external', 'CGW:target', 'ZoneFront:target', 'ZoneRear:target',
+      'Switch:external', 'Lamp:external', 'DoorLock:external',
+    ])
+    // 構成の検証を通り（ノード名の重複なし）、すべて内部キューでつながっている
+    const arch = new ProjectStore().getArchitecture()
+    expect(validateArchitecture(JSON.parse(JSON.stringify(arch))).ok).toBe(true)
+    const name = (id: string) => arch.nodes.find(n => n.id === id)?.name
+    expect(arch.connections.map(c => `${name(c.from)}-${name(c.to)}:${c.transport}`)).toEqual([
+      'Tester-CGW:queue', 'CGW-ZoneFront:queue', 'CGW-ZoneRear:queue',
+      'Switch-ZoneFront:queue', 'ZoneFront-Lamp:queue', 'ZoneRear-DoorLock:queue',
+    ])
   })
 
   it('役割を設定して保存し、新しいストアで読み込むと元どおり', () => {
@@ -183,7 +194,7 @@ describe('ProjectStore', () => {
 
   it('最初は未保存の変更なし・ファイルなし', () => {
     expect(store.snapshot()).toMatchObject({ filePath: null, dirty: false, revision: 0, locked: false })
-    expect(new ProjectStore().snapshot().architecture.nodes).toHaveLength(3) // 既定の構成
+    expect(new ProjectStore().snapshot().architecture.nodes).toHaveLength(7) // 既定の構成（ゾーン型）
   })
 
   it('更新すると構成が変わり、未保存になって変更が通知される', () => {
