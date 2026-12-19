@@ -11,13 +11,78 @@ const BUILD_TIMEOUT_MS = 120_000
 export const defaultGccPath = (): string =>
   process.platform === 'win32' ? 'C:\\msys64\\ucrt64\\bin\\gcc.exe' : 'gcc'
 
+/**
+ * デバイスホストのビルド先（#67）。保存済みのプロジェクトなら、プロジェクトファイルと同じフォルダの `.testro2/host`。
+ * 未保存なら fallback（アプリのデータフォルダなど）
+ */
+export const hostBuildDir = (projectFile: string | null, fallback: string): string =>
+  (projectFile ? path.join(path.dirname(projectFile), '.testro2', 'host') : fallback)
+
+/** 実行ファイル名の先頭（`host-<ノード名>`） */
+const HOST_PREFIX = 'host-'
+
+/** ノード名を、ファイル名・フォルダ名に使える形にする（Windows で使えない文字・末尾の点と空白を _ にする） */
+export const fileStemOf = (name: string): string =>
+  // eslint-disable-next-line no-control-regex
+  name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, m => '_'.repeat(m.length)) || '_'
+
+/**
+ * ノードごとの、ビルドに使う名前（ノードID → 名前）。ノード名から作る（#67。gdb でアタッチするときに、どのノードか分かるように）。
+ * ノード名は重ならないが、置き換えた結果が重なる場合（`a/b` と `a_b` など。Windows は大文字・小文字も区別しない）は、
+ * 後のノードにノードID を足して重ならないようにする（同じファイルを並行にビルドしないため）
+ */
+export const fileStemsOf = (nodes: { id: string; name: string }[]): Map<string, string> => {
+  const stems = new Map<string, string>()
+  const used = new Set<string>()
+  for (const n of nodes) {
+    let stem = fileStemOf(n.name)
+    if (used.has(stem.toLowerCase())) stem = `${stem}-${fileStemOf(n.id)}`
+    used.add(stem.toLowerCase())
+    stems.set(n.id, stem)
+  }
+  return stems
+}
+
+/** 実行ファイルのパス（`<outDir>/host-<名前>.exe`。Windows 以外は拡張子なし） */
+export const hostExePath = (outDir: string, stem: string): string =>
+  path.join(outDir, `${HOST_PREFIX}${stem}${process.platform === 'win32' ? '.exe' : ''}`)
+
+/**
+ * 今のノードのものではない、前に作った実行ファイルとソースのフォルダを消す（ノード名を変えた・ノードを消したとき）。
+ * 消せないもの（ほかで使用中など）はそのままにする
+ */
+export const removeStaleHosts = (outDir: string, stems: Iterable<string>): void => {
+  const keep = new Set([...stems].map(s => s.toLowerCase()))
+  const stemOfExe = (file: string) => file.slice(HOST_PREFIX.length).replace(/\.exe$/i, '').toLowerCase()
+  const remove = (p: string) => {
+    try {
+      fs.rmSync(p, { recursive: true, force: true })
+    } catch {
+      // 使用中などで消せなければ残す（ビルドには影響しない）
+    }
+  }
+  const list = (dir: string) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return []
+    }
+  }
+  for (const e of list(outDir)) {
+    if (e.isFile() && e.name.startsWith(HOST_PREFIX) && !keep.has(stemOfExe(e.name))) remove(path.join(outDir, e.name))
+  }
+  for (const e of list(path.join(outDir, 'src'))) {
+    if (e.isDirectory() && !keep.has(e.name.toLowerCase())) remove(path.join(outDir, 'src', e.name))
+  }
+}
+
 export type BuildOptions = {
   /** gcc の場所 */
   gcc: string
   /** 実行ファイルなどを置くフォルダ */
   outDir: string
-  /** 実行ファイル名に使う識別子（ノードID） */
-  id: string
+  /** 実行ファイル名・ソースのフォルダ名に使う名前（fileStemsOf で作る。ファイル名に使える形） */
+  fileStem: string
   /** 表示用のノード名（エラーメッセージに使う） */
   nodeName: string
   /** ユーザーのライブラリ（.a / .dll） */
@@ -26,16 +91,13 @@ export type BuildOptions = {
 
 const isSharedLibrary = (p: string) => /\.(so|dll)$/i.test(p)
 
-/** ノード ID をファイル名・フォルダ名に使える形にする */
-const safeIdOf = (id: string) => id.replace(/[^A-Za-z0-9_-]/g, '_')
-
 /**
- * デバイスホストのソースとヘッダーを、ノードごとのフォルダ（<outDir>/src/<ノードID>）に書き出し、そのフォルダを返す。
+ * デバイスホストのソースとヘッダーを、ノードごとのフォルダ（<outDir>/src/<名前>）に書き出し、そのフォルダを返す。
  * ノードごとのビルドは並行に動くので、共有のファイルに書くと、ほかのノードの gcc が読んでいる最中に
  * ファイルを書き直して壊してしまう（#89）。ノードごとに分けて、同じファイルを同時に扱わないようにする
  */
-export const writeHostSources = (outDir: string, id: string): string => {
-  const dir = path.join(outDir, 'src', safeIdOf(id))
+export const writeHostSources = (outDir: string, fileStem: string): string => {
+  const dir = path.join(outDir, 'src', fileStemOf(fileStem))
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'testro2_host.c'), hostSource)
   fs.writeFileSync(path.join(dir, 'testro2.h'), headerSource)
@@ -70,7 +132,7 @@ export const gccBinDir = (gcc: string): string[] => (path.isAbsolute(gcc) ? [pat
  * 失敗したら、原因が分かるメッセージのエラーを投げる
  */
 export const buildDeviceHost = async (options: BuildOptions): Promise<string> => {
-  const { gcc, outDir, id, nodeName, libraryPath } = options
+  const { gcc, outDir, fileStem, nodeName, libraryPath } = options
   const label = `「${nodeName}」のライブラリ`
 
   if (!libraryPath || !fs.existsSync(libraryPath)) {
@@ -80,8 +142,8 @@ export const buildDeviceHost = async (options: BuildOptions): Promise<string> =>
     throw new Error(`gcc が見つかりません: ${gcc}。Settings で MSYS2（UCRT64）の gcc の場所を設定してください`)
   }
 
-  const srcDir = writeHostSources(outDir, id)
-  const exe = path.join(outDir, `host-${safeIdOf(id)}${process.platform === 'win32' ? '.exe' : ''}`)
+  const srcDir = writeHostSources(outDir, fileStem)
+  const exe = hostExePath(outDir, fileStemOf(fileStem))
   const libDir = path.dirname(path.resolve(libraryPath))
 
   const args = (withInit: boolean) => [

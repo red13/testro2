@@ -1,12 +1,12 @@
 import type { DeviceNode, SimConfig } from '../../src/shared/model'
 import type { Cancel, NodeBehavior, NodeContext } from '../engine/engine'
-import { buildDeviceHost, envWithPath, gccBinDir } from './build'
+import { buildDeviceHost, envWithPath, fileStemsOf, gccBinDir, removeStaleHosts } from './build'
 import { DeviceHost, type HostAction } from './deviceHost'
 
 export type LibraryOptions = {
   /** gcc（MSYS2 UCRT64）の場所 */
   gcc: string
-  /** デバイスホストの実行ファイルを置くフォルダ */
+  /** デバイスホストの実行ファイルを置くフォルダ（保存済みのプロジェクトなら、プロジェクトの隣の .testro2/host。#67） */
   buildDir: string
 }
 
@@ -100,11 +100,15 @@ export const startLibraryNodes = async (
     await Promise.all(hosts.map(h => h.quit()))
   }
 
+  // 実行ファイルはノード名で名付ける（#67）。前に作った、今のノードにないものは消す
+  const stems = fileStemsOf(targets)
+  removeStaleHosts(options.buildDir, stems.values())
+
   // ビルドはまとめて行い、失敗したものをすべて報告する
   const builds = await Promise.allSettled(targets.map(node => buildDeviceHost({
     gcc: options.gcc,
     outDir: options.buildDir,
-    id: node.id,
+    fileStem: stems.get(node.id)!,
     nodeName: node.name,
     libraryPath: node.device.library!.path,
   })))
