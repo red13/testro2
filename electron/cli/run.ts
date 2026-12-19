@@ -12,10 +12,11 @@ import type { Architecture } from '../../src/shared/model'
 import { parseProjectFile, resolveLibraryPaths } from '../project/store'
 import { listScenarios, parseScenarioText, readScenario, scenarioDir } from '../project/scenarios'
 import { pruneResults, resultsDir, saveResult } from '../project/results'
+import { toJUnitXml } from './junit'
 
 // コマンドラインからのシナリオ実行（#74）。
 //
-//   testro2 run <プロジェクトファイル> [--scenario <ファイル名>]...
+//   testro2 run <プロジェクトファイル> [--scenario <ファイル名>]... [--junit <出力ファイル>]
 //
 // プロジェクトのシナリオ（scenarios/）を1つずつ順に実行し、結果を標準出力と results/ に出して、
 // 終了コードで合否を返す。画面での実行と同じ処理（createSimHandlers().runScenario）を使う。
@@ -34,19 +35,21 @@ export const EXIT = {
 } as const
 
 export const USAGE = [
-  '使い方: testro2 run <プロジェクトファイル> [--scenario <シナリオのファイル名>]...',
+  '使い方: testro2 run <プロジェクトファイル> [--scenario <シナリオのファイル名>]... [--junit <出力ファイル>]',
   '',
   '  プロジェクトの scenarios/ のシナリオを順に実行し、結果を表示して results/ に保存します。',
   '  --scenario を省略すると、すべてのシナリオを実行します（複数指定できます）。',
+  '  --junit を付けると、結果を JUnit XML でも出力します（CI のテスト結果の表示用）。',
   '',
   '終了コード: 0 = すべて成功 / 1 = 失敗あり / 2 = 前提エラーあり（失敗はなし） / 3 = 実行できなかったものがある',
 ].join('\n')
 
-export type RunArgs = { project: string; scenarios: string[] }
+export type RunArgs = { project: string; scenarios: string[]; junit?: string }
 
 /** run の後ろの引数を読む。誤りなら理由を投げる */
 export const parseRunArgs = (args: string[]): RunArgs => {
   let project: string | undefined
+  let junit: string | undefined
   const scenarios: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
@@ -56,6 +59,10 @@ export const parseRunArgs = (args: string[]): RunArgs => {
       scenarios.push(v)
     } else if (a.startsWith('--scenario=')) {
       scenarios.push(a.slice('--scenario='.length))
+    } else if (a === '--junit' || a.startsWith('--junit=')) {
+      const v = a === '--junit' ? args[++i] : a.slice('--junit='.length)
+      if (!v) throw new Error('--junit の後ろに出力するファイルを書いてください')
+      junit = v
     } else if (a.startsWith('-')) {
       throw new Error(`知らないオプションです: ${a}`)
     } else if (project === undefined) {
@@ -65,7 +72,7 @@ export const parseRunArgs = (args: string[]): RunArgs => {
     }
   }
   if (!project) throw new Error('プロジェクトファイルを指定してください')
-  return { project, scenarios }
+  return { project, scenarios, ...(junit ? { junit } : {}) }
 }
 
 /** シナリオ1つ分の結果。実行できたら result、書き方の誤りなどで実行できなければ error */
@@ -171,7 +178,20 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
   }
   io.out('')
   io.out(formatSummary(entries))
-  return { code: exitCodeOf(entries), entries }
+  let code = exitCodeOf(entries)
+  // JUnit XML（#41）。書き出せなければ、頼まれた出力ができなかったので「実行できなかった」にする
+  if (parsed.junit) {
+    const junitFile = path.resolve(options.cwd ?? process.cwd(), parsed.junit)
+    try {
+      fs.mkdirSync(path.dirname(junitFile), { recursive: true })
+      fs.writeFileSync(junitFile, toJUnitXml(entries))
+      io.out(`JUnit XML: ${junitFile}`)
+    } catch (err) {
+      io.err(`エラー: JUnit XML を書き出せませんでした: ${junitFile}\n${(err as Error).message}`)
+      code = EXIT.error
+    }
+  }
+  return { code, entries }
 }
 
 const runOne = async (file: string, exists: boolean, dir: string, resultDir: string, architecture: Architecture,

@@ -104,6 +104,24 @@ describe('runCommand（testro2 run）', () => {
     expect(empty.err).toMatch(/シナリオがありません/)
   })
 
+  it('--junit で、結果を JUnit XML でも出力する（#41）', async () => {
+    const { code, out } = await run([...only('ok.yaml', 'ng.yaml'), '--junit', 'reports/junit.xml'])
+    expect(code).toBe(EXIT.failed)
+    const file = path.join(dir, 'reports', 'junit.xml')
+    expect(out).toContain(`JUnit XML: ${file}`)
+    const xml = fs.readFileSync(file, 'utf8')
+    expect(xml).toMatch(/<testsuites name="testro2" tests="2" failures="1" errors="0"/)
+    expect(xml).toContain('<testcase classname="ok.yaml" name="ok"')
+    expect(xml).toContain('<failure message="then の 1 番目: 1000ms 以内に、条件に合う受信が ctrl に届きませんでした" type="failed">')
+  })
+
+  it('JUnit XML を書き出せなければ 3', async () => {
+    fs.writeFileSync(path.join(dir, 'reports'), 'ファイル')   // フォルダを作れないようにする
+    const { code, err } = await run([...only('ok.yaml'), '--junit', 'reports/junit.xml'])
+    expect(code).toBe(EXIT.error)
+    expect(err).toMatch(/JUnit XML を書き出せませんでした/)
+  })
+
   it('TCP の構成など、実行の処理が受け付けない場合もエラーとして数える', async () => {
     const a = architecture()
     a.connections[0].transport = 'tcp'
@@ -122,7 +140,10 @@ describe('引数と終了コード', () => {
     expect(() => parseRunArgs([])).toThrow(/プロジェクトファイルを指定/)
     expect(() => parseRunArgs(['a', 'b'])).toThrow(/1つだけ/)
     expect(() => parseRunArgs(['p', '--scenario'])).toThrow(/ファイル名を書いて/)
-    expect(() => parseRunArgs(['p', '--junit'])).toThrow(/知らないオプション/)
+    expect(() => parseRunArgs(['p', '--verbose'])).toThrow(/知らないオプション/)
+    expect(parseRunArgs(['p', '--junit', 'out/junit.xml'])).toEqual({ project: 'p', scenarios: [], junit: 'out/junit.xml' })
+    expect(parseRunArgs(['p', '--junit=r.xml']).junit).toBe('r.xml')
+    expect(() => parseRunArgs(['p', '--junit'])).toThrow(/出力するファイル/)
   })
 
   it('終了コードは 3 → 1 → 2 の順に優先する', () => {
