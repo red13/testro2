@@ -216,13 +216,14 @@ then:                       # 結果
 インストールした testro2 に `run` と引数を付けて起動すると、画面を出さずにシナリオを実行し、終了コードで合否を返して終わります。CI（GitHub Actions など）でシナリオを自動で回すときに使います。
 
 ```sh
-testro2.exe run <プロジェクトファイル> [--scenario <シナリオのファイル名>]...
+testro2.exe run <プロジェクトファイル> [--scenario <シナリオのファイル名>]... [--junit <出力ファイル>]
 ```
 
 - `--scenario`（`-s`）を省略すると、`scenarios/` のシナリオをすべて実行します（ファイル名の順に1つずつ）。複数指定できます
 - 実行のしかたと判定は、画面での実行と同じです。結果は標準出力に出し（シナリオごとの合否、失敗したステップと期待値・実際の値、最後に件数のまとめ）、画面での実行と同じく `results/` にも保存します
 - gcc の場所と通信ログの出力先は、アプリの **Settings** の値を使います（設定していなければ既定値。gcc は `C:\msys64\ucrt64\bin\gcc.exe`）
 - 書き方に誤りのあるシナリオは実行せず、「実行できなかった」として数えます
+- `--junit` を付けると、結果を **JUnit XML** でも出力します（CI のテスト結果の表示用。下の「JUnit XML」）
 
 | 終了コード | 意味 |
 |---|---|
@@ -290,20 +291,51 @@ jobs:
         shell: pwsh
         run: |
           $exe = "$env:LOCALAPPDATA\Programs\testro2\testro2.exe"
-          $p = Start-Process $exe -ArgumentList 'run', 'system.testro.json' `
+          $p = Start-Process $exe -ArgumentList 'run', 'system.testro.json', '--junit', 'junit.xml' `
             -Wait -PassThru -NoNewWindow -RedirectStandardOutput out.txt -RedirectStandardError err.txt
           Get-Content out.txt, err.txt
           exit $p.ExitCode
 
-      # 結果ファイルを残す
+      # 結果ファイルと JUnit XML を残す
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: scenario-results
-          path: results/
+          path: |
+            results/
+            junit.xml
 ```
 
 - ライブラリのパスは、プロジェクトファイルのフォルダからの相対パスにしておきます（絶対パスだと、ランナーでは見つかりません）
+
+##### JUnit XML
+
+`--junit <ファイル>` で出力する結果の形です。JUnit XML を読めるテスト結果の表示（GitHub Actions のテスト結果を表示するアクションなど）で、シナリオごとの合否を確認できます。
+
+| 結果 | JUnit XML |
+|---|---|
+| 成功 | 中身のない `<testcase>` |
+| 失敗 | `<failure type="failed">`（失敗したステップと期待値・実際の値） |
+| 前提エラー | `<error type="precondition">` |
+| 実行できなかった（書き方の誤り・ビルドの失敗など） | `<error type="error">` |
+
+- 1回の実行 = 1つの `<testsuite name="testro2">`、1シナリオ = 1つの `<testcase>`（`classname` はシナリオのファイル名、`name` はシナリオの名前、`time` は実際にかかった秒数）
+- 要求 ID は `<testcase>` の `<property name="req" value="REQ-012"/>` に入れます
+- 書き出せなかったときは、終了コード 3 で終わります
+
+```xml
+<testsuites name="testro2" tests="2" failures="1" errors="0" skipped="0" time="0.120">
+  <testsuite name="testro2" tests="2" failures="1" errors="0" skipped="0" time="0.120" timestamp="2026-12-19T02:00:00">
+    <testcase classname="ping.yaml" name="PING を送ると PONG が返る" time="0.080">
+      <properties>
+        <property name="req" value="REQ-001"/>
+      </properties>
+      <failure message="then の 1 番目: 1000ms 以内に、条件に合う受信が ctrl に届きませんでした" type="failed">…</failure>
+    </testcase>
+    <testcase classname="door.yaml" name="ドアを開けると通知する" time="0.040"/>
+  </testsuite>
+</testsuites>
+```
 
 ### 通信ログファイル
 
