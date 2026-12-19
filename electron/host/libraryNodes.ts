@@ -1,13 +1,18 @@
 import type { DeviceNode, SimConfig } from '../../src/shared/model'
 import type { Cancel, NodeBehavior, NodeContext } from '../engine/engine'
 import { buildDeviceHost, envWithPath, fileStemsOf, gccBinDir, removeStaleHosts } from './build'
-import { DeviceHost, type HostAction } from './deviceHost'
+import { DeviceHost, WAIT_DEBUGGER_ENV, type HostAction } from './deviceHost'
 
 export type LibraryOptions = {
   /** gcc（MSYS2 UCRT64）の場所 */
   gcc: string
   /** デバイスホストの実行ファイルを置くフォルダ（保存済みのプロジェクトなら、プロジェクトの隣の .testro2/host。#67） */
   buildDir: string
+  /**
+   * ノードの「起動時にデバッガを待つ」（#69）を使うか。画面からの実行だけ true にする
+   * （コマンドラインからの実行では、アタッチする人がいないので待たない）
+   */
+  allowWaitDebugger?: boolean
 }
 
 export type LibraryNodes = {
@@ -88,13 +93,14 @@ export const createLibraryBehavior = (host: DeviceHost, config: SimConfig): Node
  * ライブラリを紐付けたノードごとに、デバイスホストをビルドして起動し、エンジンの振る舞いを返す。
  * 1つでも失敗したら、起動済みのものを止めてエラーを投げる（エラーはまとめて1つのメッセージにする）
  * @param onOutput ユーザーのコードの出力（1行ずつ）
- * @param onStarted デバイスホストを起動したとき（プロセス ID と実行ファイルのパス。#68）
+ * @param onStarted デバイスホストを起動したとき（プロセス ID と実行ファイルのパス。#68）。
+ *   デバッガを待つノード（#69）は、プロセスを作った直後に waiting = true で、アタッチされて動き始めたら waiting = false で呼ぶ
  */
 export const startLibraryNodes = async (
   config: SimConfig,
   options: LibraryOptions,
   onOutput: (nodeId: string, text: string) => void,
-  onStarted: (nodeId: string, pid: number, exe: string) => void = () => {},
+  onStarted: (nodeId: string, pid: number, exe: string, waiting: boolean) => void = () => {},
 ): Promise<LibraryNodes> => {
   const targets = libraryTargets(config)
   const hosts: DeviceHost[] = []
@@ -123,11 +129,19 @@ export const startLibraryNodes = async (
       const exe = (builds[i] as PromiseFulfilledResult<string>).value
       const libDir = node.device.library!.path.replace(/[\\/][^\\/]*$/, '')
       // ユーザーの DLL と gcc の実行時の DLL を見つけられるよう、PATH にそれぞれの場所を足して起動する
-      const host = await DeviceHost.start(exe, { env: envWithPath([libDir, ...gccBinDir(options.gcc)]) }).catch(err => {
+      const env = envWithPath([libDir, ...gccBinDir(options.gcc)])
+      // デバッガを待つノードは、ホストに環境変数で伝え、起動の待ち時間の上限をなくす（#69）
+      const wait = options.allowWaitDebugger === true && node.device.library!.waitDebugger === true
+      if (wait) env[WAIT_DEBUGGER_ENV] = '1'
+      else delete env[WAIT_DEBUGGER_ENV]
+      const host = await DeviceHost.start(exe, {
+        env,
+        ...(wait ? { startTimeoutMs: null, onSpawn: (pid: number) => onStarted(node.id, pid, exe, true) } : {}),
+      }).catch(err => {
         throw new Error(`「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
       })
       hosts.push(host)
-      onStarted(node.id, host.pid, exe)
+      onStarted(node.id, host.pid, exe, false)
       host.on('output', line => onOutput(node.id, line))
       behaviors[node.id] = createLibraryBehavior(host, config)
     }

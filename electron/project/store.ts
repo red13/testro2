@@ -12,6 +12,7 @@ import {
   NODE_ROLES,
   type Transport,
   TRANSPORTS,
+  copyLibraryRef,
   createDefaultArchitecture,
 } from '../../src/shared/model'
 
@@ -74,6 +75,8 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
       }
       if (device.library !== undefined && !(isObject(device.library) && isNonEmptyString(device.library.path))) {
         errors.push(`${at}.device.library.path がありません`)
+      } else if (isObject(device.library) && device.library.waitDebugger !== undefined && typeof device.library.waitDebugger !== 'boolean') {
+        errors.push(`${at}.device.library.waitDebugger は true か false です`)
       }
     }
     if (errors.length > before || !device) return
@@ -91,7 +94,9 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
         kind: device.kind as string,
         host: device.host as string,
         port: device.port as number,
-        ...(isObject(device.library) ? { library: { path: device.library.path as string } } : {}),
+        ...(isObject(device.library)
+          ? { library: copyLibraryRef({ path: device.library.path as string, waitDebugger: device.library.waitDebugger === true }) }
+          : {}),
       },
     })
   })
@@ -165,7 +170,7 @@ export const resolveLibraryPaths = (architecture: Architecture, projectFile: str
     nodes: architecture.nodes.map(n => {
       const lib = n.device.library?.path
       if (!lib || path.isAbsolute(lib) || path.win32.isAbsolute(lib)) return n
-      return { ...n, device: { ...n.device, library: { path: path.resolve(base, lib) } } }
+      return { ...n, device: { ...n.device, library: { ...n.device.library, path: path.resolve(base, lib) } } }
     }),
   }
 }

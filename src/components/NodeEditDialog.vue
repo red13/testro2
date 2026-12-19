@@ -13,6 +13,8 @@ const emit = defineEmits<{
 const name = ref(props.node.name)
 const role = ref<NodeRole>(props.node.role)
 const library = ref(props.node.device.library?.path ?? '')
+/** 起動時にデバッガを待つ（#69） */
+const waitDebugger = ref(props.node.device.library?.waitDebugger === true)
 const libraryError = ref('')
 
 // ライブラリ（.a / .dll）をファイル選択ダイアログで選ぶ
@@ -57,7 +59,7 @@ const save = () => {
       kind: kind.value.trim(),
       host: host.value.trim(),
       port: Number(port.value),
-      ...(libraryPath ? { library: { path: libraryPath } } : {}),
+      ...(libraryPath ? { library: { path: libraryPath, ...(waitDebugger.value ? { waitDebugger: true } : {}) } } : {}),
     },
   })
 }
@@ -92,6 +94,16 @@ const save = () => {
         Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かします（関数は testro2.h を参照）
       </p>
       <p v-if="libraryError" class="role-hint error-text">{{ libraryError }}</p>
+      <div v-if="role === 'target' && library" class="role-row">
+        <span>デバッグ</span>
+        <label class="role-option">
+          <input v-model="waitDebugger" type="checkbox" />
+          起動時にデバッガを待つ
+        </label>
+      </div>
+      <p v-if="role === 'target' && library && waitDebugger" class="role-hint">
+        Start すると、通信ログに出る PID に gdb でアタッチ（gdb -p &lt;PID&gt;）して continue するまで、このノードは動き始めません。testro2_init にもブレークポイントを置けます。コマンドラインからの実行では待ちません
+      </p>
       <label>
         <span>kind</span>
         <input v-model="kind" placeholder="例: ECU, Sensor, Stub" />

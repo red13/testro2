@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { buildDeviceHost, defaultGccPath, fileStemOf, fileStemsOf, hostBuildDir, hostExePath, removeStaleHosts, writeHostSources } from './build'
-import { DeviceHost } from './deviceHost'
+import { DeviceHost, WAIT_DEBUGGER_ENV } from './deviceHost'
 import { createSimHandlers } from '../sim/handlers'
 import { VirtualRunner } from '../sim/virtualRunner'
 import { LogWriter } from '../sim/logWriter'
@@ -366,6 +366,54 @@ suite('周期送信・タイマー（#33）', () => {
       connections: [createConnection(ext.id, dev.id), createConnection(dev.id, other.id)],
     }))
   }
+
+  it('「起動時にデバッガを待つ」は画面からの実行だけ。使わない設定（コマンドライン）では待たずに動く（#69）', async () => {
+    const cfg = config(library('echo', 'a'))
+    cfg.nodes[2].device.library!.waitDebugger = true
+    const started: string[] = []
+    // allowWaitDebugger なし（コマンドラインと同じ）：待たずに起動し、waiting なしで1回だけ知らせる
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir }, () => {}, (_, pid, __, waiting) => started.push(`${pid > 0} ${waiting}`))
+    await libs.stop()
+    expect(started).toEqual(['true false'])
+  }, 60_000)
+
+  // gdb で実際にアタッチして確かめる（Linux。Windows の CI には gdb がないので飛ばす）
+  const hasGdb = process.platform !== 'win32' && spawnSync('gdb', ['--version']).status === 0
+  ;(hasGdb ? it : it.skip)('デバッガを待つノードは、gdb がアタッチして continue するまで動き始めない（#69）', async () => {
+    const cfg = config(library('echo', 'a'))
+    cfg.nodes[2].device.library!.waitDebugger = true
+    const started: { pid: number; waiting: boolean }[] = []
+    let gdb: ReturnType<typeof spawn> | null = null
+    const starting = startLibraryNodes(cfg, { gcc, buildDir, allowWaitDebugger: true }, () => {}, (_, pid, __, waiting) => {
+      started.push({ pid, waiting })
+    })
+    // プロセスはできて PID は先に知らされるが、起動はまだ終わらない（READY を返さずに待っている）
+    await new Promise(r => setTimeout(r, 1500))
+    expect(started).toHaveLength(1)
+    expect(started[0].waiting).toBe(true)
+    const pending = await Promise.race([starting.then(() => 'started'), new Promise(r => setTimeout(() => r('waiting'), 300))])
+    expect(pending).toBe('waiting')
+
+    // gdb でアタッチして continue すると動き始める
+    gdb = spawn('gdb', ['-q', '-batch', '-p', String(started[0].pid), '-ex', 'continue'], { stdio: 'ignore' })
+    const libs = await starting
+    try {
+      expect(started).toEqual([{ pid: started[0].pid, waiting: true }, { pid: started[0].pid, waiting: false }])
+    } finally {
+      await libs.stop()
+      gdb.kill()
+    }
+  }, 60_000)
+
+  it('ホストは、環境変数で頼まれたときだけデバッガを待つ（#69）', async () => {
+    const exePath = await buildDeviceHost({ gcc, outDir: buildDir, fileStem: 'wait', nodeName: 'Wait', libraryPath: library('echo', 'a') })
+    // 待つ設定：起動の上限を短くすると、READY が来ずに失敗する
+    await expect(DeviceHost.start(exePath, { env: { ...process.env, [WAIT_DEBUGGER_ENV]: '1' }, startTimeoutMs: 500 }))
+      .rejects.toThrow(/起動しませんでした/)
+    // 待たない設定（0）は、すぐ起動する
+    const host = await DeviceHost.start(exePath, { env: { ...process.env, [WAIT_DEBUGGER_ENV]: '0' }, startTimeoutMs: 5000 })
+    await host.quit()
+  }, 60_000)
 
   it('実行ファイルはノード名で名付け、名前を変えたら古いものは消す（#67）', async () => {
     const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-named-'))
