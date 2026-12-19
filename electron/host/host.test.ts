@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { buildDeviceHost, defaultGccPath } from './build'
+import { buildDeviceHost, defaultGccPath, writeHostSources } from './build'
 import { DeviceHost } from './deviceHost'
 import { createSimHandlers } from '../sim/handlers'
 import { VirtualRunner } from '../sim/virtualRunner'
@@ -63,10 +63,37 @@ const bytes = (s: string) => new Uint8Array(Buffer.from(s))
 if (!hasGcc && process.env.TESTRO2_REQUIRE_GCC) {
   throw new Error(`gcc（${gcc}）が見つかりません（TESTRO2_REQUIRE_GCC が指定されています）`)
 }
+describe('デバイスホストのソースの書き出し（#89）', () => {
+  it('ノードごとに別のフォルダに書き出す（並行に動くビルドが、同じファイルを書き直さないように）', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-src-'))
+    const a = writeHostSources(out, 'node-a')
+    const b = writeHostSources(out, 'node/b')
+    expect(a).not.toBe(b)
+    expect(path.dirname(a)).toBe(path.join(out, 'src'))
+    expect(path.basename(b)).toBe('node_b')
+    for (const dir of [a, b]) {
+      expect(fs.readFileSync(path.join(dir, 'testro2_host.c'), 'utf8')).toContain('int main(')
+      expect(fs.existsSync(path.join(dir, 'testro2.h'))).toBe(true)
+    }
+  })
+})
+
 const suite = hasGcc ? describe : describe.skip
 if (!hasGcc) console.warn(`gcc（${gcc}）が見つからないため、デバイスホストのテストを飛ばします`)
 
 suite('デバイスホスト', () => {
+  it('ライブラリ付きのノードが複数あっても、並行のビルドが失敗しない（#89）', async () => {
+    // 修正前は、共有のソースを書き直し合うため、何回かに1回 main のないソースをコンパイルして失敗していた
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-parallel-'))
+    const lib = library('echo', 'a')
+    for (let round = 0; round < 3; round++) {
+      const builds = Array.from({ length: 4 }, (_, i) =>
+        buildDeviceHost({ gcc, outDir, id: `n${i}`, nodeName: `Node${i}`, libraryPath: lib }))
+      const results = await Promise.allSettled(builds)
+      expect(results.filter(r => r.status === 'rejected').map(r => String((r as PromiseRejectedResult).reason).slice(0, 200))).toEqual([])
+    }
+  }, 120_000)
+
   for (const kind of ['a', 'dll'] as const) {
     it(`.${kind} をリンクして起動し、on_receive の応答を受け取れる。QUIT で正常終了する`, async () => {
       const host = await startHost(library('echo', kind))
