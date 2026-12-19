@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { DEFAULT_HISTORY_LIMIT, HISTORY_UNLIMITED } from '../shared/model'
 import { nodes, connections, project, saveProject } from '../state/architecture'
 import {
   type ScenarioIssue,
   type ScenarioList,
   type ScenarioRunResult,
   type StepStatus,
-  HISTORY_LIMIT,
   OUTCOME_LABEL,
   REQUIREMENT_STATUS_LABEL,
   SECTION_LABEL,
@@ -33,6 +33,16 @@ const loaded = ref(false)
 const tab = ref<'edit' | 'result' | 'history'>('edit')
 /** 実行履歴（#24。新しい順） */
 const history = ref<ScenarioRunResult[]>([])
+/** Settings の保持件数（#84。0 は無制限） */
+const historyLimit = ref(DEFAULT_HISTORY_LIMIT)
+const loadHistoryLimit = async () => {
+  try {
+    const s = typeof window !== 'undefined' ? window.settings : undefined
+    if (s) historyLimit.value = (await s.get()).settings.history.limit
+  } catch {
+    // 表示用なので、読めなければ既定値のまま
+  }
+}
 /** 履歴から選んで「実行結果」に出している過去の結果（最新を出しているときは null） */
 const viewing = ref<ScenarioRunResult | null>(null)
 
@@ -206,7 +216,10 @@ const onKeydown = (e: KeyboardEvent) => {
   }
 }
 
-onMounted(refresh)
+onMounted(() => {
+  void refresh()
+  void loadHistoryLimit()
+})
 </script>
 
 <template>
@@ -263,7 +276,7 @@ onMounted(refresh)
           <span class="tabs">
             <button type="button" :class="{ active: tab === 'edit' }" @click="tab = 'edit'">編集</button>
             <button type="button" :class="{ active: tab === 'result' }" @click="tab = 'result'">実行結果</button>
-            <button type="button" :class="{ active: tab === 'history' }" @click="tab = 'history'; loadHistory()">履歴</button>
+            <button type="button" :class="{ active: tab === 'history' }" @click="tab = 'history'; loadHistory(); loadHistoryLimit()">履歴</button>
           </span>
           <span class="spacer" />
           <button v-if="scenarioRun.running === selected" type="button" class="btn danger" @click="cancelScenario">Cancel</button>
@@ -341,7 +354,7 @@ onMounted(refresh)
           <p v-if="history.length === 0" class="hint">保存された実行結果はまだありません。</p>
           <template v-else>
             <p class="meta">
-              新しい順に {{ history.length }} 件。シナリオごとに直近 {{ HISTORY_LIMIT }} 件を残し、それより古いものは削除します。名前を変えても、同じシナリオ（id）の結果はここに並びます。
+              新しい順に {{ history.length }} 件。<template v-if="historyLimit === HISTORY_UNLIMITED">結果は削除せずにすべて残します。</template><template v-else>シナリオごとに直近 {{ historyLimit }} 件を残し、それより古いものは削除します。</template>（件数は Settings で変えられます）名前を変えても、同じシナリオ（id）の結果はここに並びます。
             </p>
             <table class="history">
               <thead>

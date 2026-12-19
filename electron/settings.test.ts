@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createSettingsStore } from './settings'
 
-const DEFAULTS = { log: { enabled: true, dir: '' }, library: { gccPath: '' } }
+const DEFAULTS = { log: { enabled: true, dir: '' }, library: { gccPath: '' }, history: { limit: 100 } }
 
 describe('createSettingsStore', () => {
   let file: string
@@ -22,7 +22,7 @@ describe('createSettingsStore', () => {
     const store = createSettingsStore(file)
     store.update({ log: { enabled: false } })
     store.update({ log: { dir: '  /tmp/mylogs  ' } })
-    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '/tmp/mylogs' }, library: { gccPath: '' } })
+    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '/tmp/mylogs' }, library: { gccPath: '' }, history: { limit: 100 } })
   })
 
   it('get の戻り値を書き換えても内部の設定は変わらない', () => {
@@ -52,6 +52,40 @@ describe('createSettingsStore', () => {
   it('一部だけのファイルは、足りない項目を既定値で補う', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, '{"log":{"enabled":false}}')
-    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '' }, library: { gccPath: '' } })
+    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '' }, library: { gccPath: '' }, history: { limit: 100 } })
+  })
+
+  describe('実行履歴の保持件数（#84）', () => {
+    it('既定は 100 件。古い設定ファイル（項目なし）も 100 件として読む', () => {
+      expect(createSettingsStore(file).get().history.limit).toBe(100)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({ log: { enabled: true, dir: '' } }))
+      expect(createSettingsStore(file).get().history.limit).toBe(100)
+    })
+
+    it('件数と無制限（0）を保存でき、次に作ったときに読み込まれる', () => {
+      createSettingsStore(file).update({ history: { limit: 20 } })
+      expect(createSettingsStore(file).get().history.limit).toBe(20)
+      createSettingsStore(file).update({ history: { limit: 0 } })
+      expect(createSettingsStore(file).get().history.limit).toBe(0)
+      // ほかの項目を変えても保持件数は変わらない
+      createSettingsStore(file).update({ log: { enabled: false } })
+      expect(createSettingsStore(file).get().history.limit).toBe(0)
+    })
+
+    it('正しくない件数はエラーにし、設定を変えない', () => {
+      const store = createSettingsStore(file)
+      store.update({ history: { limit: 30 } })
+      for (const bad of [-1, 1.5, 100_001, '10' as unknown as number]) {
+        expect(() => store.update({ history: { limit: bad } })).toThrow(/保持件数/)
+      }
+      expect(store.get().history.limit).toBe(30)
+    })
+
+    it('ファイルの正しくない件数は既定値にする', () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, JSON.stringify({ history: { limit: -5 } }))
+      expect(createSettingsStore(file).get().history.limit).toBe(100)
+    })
   })
 })

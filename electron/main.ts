@@ -243,7 +243,7 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
       const resultDir = resultsDir(projectFile)
       result = { ...result, resultFile: saveResult(resultDir, result) }
       // シナリオごとに残す数を超えたら、古いものから削除する（#24）
-      pruneResults(resultDir, result.id)
+      pruneResults(resultDir, result.id, settings.get().history.limit)
       progress(result)
     } catch (err) {
       console.error('シナリオの結果を保存できませんでした', err)
@@ -378,6 +378,7 @@ if (cliArgs) {
       ;({ code } = await runCommand(cliArgs, {
         sim,
         io: { out: writeLine(process.stdout), err: writeLine(process.stderr) },
+        historyLimit: settings.get().history.limit,
       }))
     } catch (err) {
       process.stderr.write(`エラー: ${err instanceof Error ? err.message : String(err)}\n`)

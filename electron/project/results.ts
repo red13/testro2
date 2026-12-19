@@ -1,17 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  HISTORY_LIMIT,
   RESULT_DIR_NAME,
   RESULT_FORMAT,
   RESULT_FORMAT_VERSION,
   type ScenarioResultFile,
   type ScenarioRunResult,
 } from '../../src/shared/scenario'
+import { DEFAULT_HISTORY_LIMIT, HISTORY_UNLIMITED } from '../../src/shared/model'
 
 // シナリオの実行結果のファイル（#38）。実行のたびに1ファイル（JSON）を、
 // プロジェクトファイルと同じフォルダの results/ に書く。実行履歴（#24）もここから読み、
-// シナリオ（id）ごとに HISTORY_LIMIT 件を超えたら古いものから削除する
+// シナリオ（id）ごとに、Settings の保持件数（#84。既定 100 件、0 は無制限）を超えたら古いものから削除する
 
 export const resultsDir = (projectFile: string): string => path.join(path.dirname(projectFile), RESULT_DIR_NAME)
 
@@ -86,9 +86,10 @@ export const resultHistory = (dir: string, id: string): ScenarioRunResult[] =>
 
 /**
  * シナリオ（id）ごとに、新しいものから limit 件だけ結果ファイルを残し、それより古いものを削除する（#24）。
- * 削除したファイルの数を返す
+ * limit が 0（無制限）なら削除しない（#84）。削除したファイルの数を返す
  */
-export const pruneResults = (dir: string, id: string, limit = HISTORY_LIMIT): number => {
+export const pruneResults = (dir: string, id: string, limit = DEFAULT_HISTORY_LIMIT): number => {
+  if (limit === HISTORY_UNLIMITED) return 0
   const old = resultHistory(dir, id).slice(limit)
   for (const r of old) if (r.resultFile) fs.rmSync(r.resultFile, { force: true })
   return old.length

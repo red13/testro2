@@ -40,11 +40,11 @@ beforeEach(() => {
   for (const [file, text] of Object.entries(SCENARIOS)) fs.writeFileSync(path.join(dir, 'scenarios', file), text)
 })
 
-const run = async (args: string[]) => {
+const run = async (args: string[], historyLimit?: number) => {
   const out: string[] = []
   const err: string[] = []
   const sim = createSimHandlers(() => {}, { logDir: () => null })
-  const { code, entries } = await runCommand(args, { sim, io: { out: l => out.push(l), err: l => err.push(l) }, cwd: dir })
+  const { code, entries } = await runCommand(args, { sim, io: { out: l => out.push(l), err: l => err.push(l) }, cwd: dir, historyLimit })
   return { code, entries, out: out.join('\n'), err: err.join('\n') }
 }
 const only = (...files: string[]) => ['system.testro.json', ...files.flatMap(f => ['--scenario', f])]
@@ -120,6 +120,15 @@ describe('runCommand（testro2 run）', () => {
     const { code, err } = await run([...only('ok.yaml'), '--junit', 'reports/junit.xml'])
     expect(code).toBe(EXIT.error)
     expect(err).toMatch(/JUnit XML を書き出せませんでした/)
+  })
+
+  it('Settings の保持件数で古い結果を削除する。0 は無制限（#84）', async () => {
+    const results = path.join(dir, 'results')
+    for (let i = 0; i < 3; i++) await run(only('ok.yaml'), 0)
+    expect(resultHistory(results, 'id-ok')).toHaveLength(3)
+    // 件数を減らすと、次に保存したときに超えた分をまとめて削除する
+    await run(only('ok.yaml'), 2)
+    expect(resultHistory(results, 'id-ok')).toHaveLength(2)
   })
 
   it('TCP の構成など、実行の処理が受け付けない場合もエラーとして数える', async () => {

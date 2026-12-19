@@ -107,4 +107,12 @@ describe('実行履歴（#24）', () => {
     expect(resultHistory(dir, 'id-2')).toHaveLength(1)
     expect(pruneResults(dir, 'id-1', 3)).toBe(0)
   })
+
+  it('保持件数 0（無制限）なら削除しない。件数を減らすと、超えた分をまとめて削除する（#84）', () => {
+    for (const t of [1_000, 2_000, 3_000, 4_000, 5_000]) saveResult(dir, result('ping.yaml', t))
+    expect(pruneResults(dir, 'id-1', 0)).toBe(0)
+    expect(resultHistory(dir, 'id-1')).toHaveLength(5)
+    expect(pruneResults(dir, 'id-1', 2)).toBe(3)
+    expect(resultHistory(dir, 'id-1').map(r => r.startedAt)).toEqual([5_000, 4_000])
+  })
 })

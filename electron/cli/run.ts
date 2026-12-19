@@ -99,6 +99,8 @@ export type RunCommandOptions = {
   io: CliOutput
   /** 相対パスの基準（既定は process.cwd()） */
   cwd?: string
+  /** シナリオごとに残す結果の数（Settings の値。0 は無制限。既定 100）（#84） */
+  historyLimit?: number
 }
 
 const STATUS_MARK: Record<string, string> = { passed: '✓', failed: '✗', precondition: '!', error: '✗', cancelled: '–', running: '…' }
@@ -172,7 +174,7 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
   const entries: CliEntry[] = []
   const resultDir = resultsDir(projectFile)
   for (const file of targets) {
-    const entry = await runOne(file, known.has(file), dir, resultDir, architecture, sim)
+    const entry = await runOne(file, known.has(file), dir, resultDir, architecture, sim, options.historyLimit)
     entries.push(entry)
     for (const line of formatEntry(entry)) io.out(line)
   }
@@ -195,7 +197,7 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
 }
 
 const runOne = async (file: string, exists: boolean, dir: string, resultDir: string, architecture: Architecture,
-  sim: ScenarioExecutor): Promise<CliEntry> => {
+  sim: ScenarioExecutor, historyLimit?: number): Promise<CliEntry> => {
   if (!exists) return { file, error: `シナリオが見つかりません: ${path.join(dir, file)}` }
   let source: string
   let issues: ScenarioIssue[]
@@ -217,7 +219,7 @@ const runOne = async (file: string, exists: boolean, dir: string, resultDir: str
   // 画面での実行と同じく、結果を results/ に残す（#38・#24）
   try {
     result = { ...result, resultFile: saveResult(resultDir, result) }
-    pruneResults(resultDir, result.id)
+    pruneResults(resultDir, result.id, historyLimit)
   } catch (err) {
     return { file, result, error: `結果を保存できませんでした: ${(err as Error).message}` }
   }

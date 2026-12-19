@@ -196,14 +196,44 @@ export type AppSettings = {
     /** ライブラリのリンクに使う gcc（MSYS2 UCRT64）の場所。空文字なら既定 */
     gccPath: string
   }
+  history: {
+    /**
+     * シナリオの実行結果を、シナリオごとに何件残すか（#84）。超えた古い結果は、次に結果を保存したときに削除する。
+     * 0 は無制限（削除しない）
+     */
+    limit: number
+  }
 }
+
+/** 実行結果の保持件数の既定値 */
+export const DEFAULT_HISTORY_LIMIT = 100
+/** 実行結果の保持件数で「無制限」を表す値 */
+export const HISTORY_UNLIMITED = 0
+/** 実行結果の保持件数に指定できる最大値（無制限は 0 で指定する） */
+export const MAX_HISTORY_LIMIT = 100_000
+
+/** 保持件数として正しい値か（0 = 無制限、または 1〜MAX_HISTORY_LIMIT の整数） */
+export const isValidHistoryLimit = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_HISTORY_LIMIT
+
+/**
+ * 保持件数を next に変えると、残っている結果が削除されることがあるか（件数を減らす変更か）。
+ * 無制限から件数ありに変えるのも、減らす変更として扱う
+ */
+export const reducesHistory = (current: number, next: number): boolean =>
+  next !== HISTORY_UNLIMITED && (current === HISTORY_UNLIMITED || next < current)
 
 export const DEFAULT_SETTINGS: AppSettings = {
   log: { enabled: true, dir: '' },
   library: { gccPath: '' },
+  history: { limit: DEFAULT_HISTORY_LIMIT },
 }
 
-export type SettingsPatch = { log?: Partial<AppSettings['log']>; library?: Partial<AppSettings['library']> }
+export type SettingsPatch = {
+  log?: Partial<AppSettings['log']>
+  library?: Partial<AppSettings['library']>
+  history?: Partial<AppSettings['history']>
+}
 
 /** preload が window.settings として公開する API */
 export type SettingsApi = {
