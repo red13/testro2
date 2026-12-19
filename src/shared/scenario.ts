@@ -584,8 +584,6 @@ export const RESULT_DIR_NAME = 'results'
 export const RESULT_FORMAT = 'testro2-scenario-result'
 export const RESULT_FORMAT_VERSION = 1
 
-/** シナリオ（id）ごとに残す実行結果の数（#24）。超えたら古いものから削除する */
-export const HISTORY_LIMIT = 100
 
 /**
  * 結果ファイル（results/日時_シナリオ名.json）の中身（#38）。

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { type AppSettings, type SettingsPatch, DEFAULT_SETTINGS } from '../src/shared/model'
+import { type AppSettings, type SettingsPatch, DEFAULT_SETTINGS, MAX_HISTORY_LIMIT, isValidHistoryLimit } from '../src/shared/model'
 
 /**
  * アプリの設定を JSON ファイルに保存・読み込みする。
@@ -19,6 +19,9 @@ export const createSettingsStore = (filePath: string) => {
         library: {
           gccPath: typeof saved?.library?.gccPath === 'string' ? saved.library.gccPath : DEFAULT_SETTINGS.library.gccPath,
         },
+        history: {
+          limit: isValidHistoryLimit(saved?.history?.limit) ? saved.history.limit : DEFAULT_SETTINGS.history.limit,
+        },
       }
     } catch {
       return structuredClone(DEFAULT_SETTINGS)
@@ -35,6 +38,11 @@ export const createSettingsStore = (filePath: string) => {
     update(patch: SettingsPatch): AppSettings {
       const log = patch?.log ?? {}
       const library = patch?.library ?? {}
+      const history = patch?.history ?? {}
+      // 保持件数は、誤った値を黙って無視せず知らせる（画面で入力した値がそのまま使われないと分かりにくいため）
+      if (history.limit !== undefined && !isValidHistoryLimit(history.limit)) {
+        throw new Error(`保持件数は 0（無制限）か、1〜${MAX_HISTORY_LIMIT} の整数で指定してください`)
+      }
       current = {
         log: {
           enabled: typeof log.enabled === 'boolean' ? log.enabled : current.log.enabled,
@@ -42,6 +50,9 @@ export const createSettingsStore = (filePath: string) => {
         },
         library: {
           gccPath: typeof library.gccPath === 'string' ? library.gccPath.trim() : current.library.gccPath,
+        },
+        history: {
+          limit: history.limit ?? current.history.limit,
         },
       }
       fs.mkdirSync(path.dirname(filePath), { recursive: true })
