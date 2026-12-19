@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createSettingsStore } from './settings'
 
-const DEFAULTS = { log: { enabled: true, dir: '' }, library: { gccPath: '' }, history: { limit: 100 } }
+const DEFAULTS = { log: { enabled: true, dir: '' }, library: { gccPath: '', coverage: false }, history: { limit: 100 } }
 
 describe('createSettingsStore', () => {
   let file: string
@@ -22,7 +22,7 @@ describe('createSettingsStore', () => {
     const store = createSettingsStore(file)
     store.update({ log: { enabled: false } })
     store.update({ log: { dir: '  /tmp/mylogs  ' } })
-    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '/tmp/mylogs' }, library: { gccPath: '' }, history: { limit: 100 } })
+    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '/tmp/mylogs' }, library: { gccPath: '', coverage: false }, history: { limit: 100 } })
   })
 
   it('get の戻り値を書き換えても内部の設定は変わらない', () => {
@@ -35,6 +35,16 @@ describe('createSettingsStore', () => {
     const store = createSettingsStore(file)
     store.update({ library: { gccPath: ' D:\\msys64\\ucrt64\\bin\\gcc.exe ' } })
     expect(createSettingsStore(file).get().library.gccPath).toBe('D:\\msys64\\ucrt64\\bin\\gcc.exe')
+  })
+
+  it('カバレッジのオン・オフを保存でき、gcc の場所の変更では変わらない（#70）', () => {
+    const store = createSettingsStore(file)
+    expect(store.get().library.coverage).toBe(false)
+    store.update({ library: { coverage: true } })
+    store.update({ library: { gccPath: 'gcc' } })
+    expect(createSettingsStore(file).get().library).toEqual({ gccPath: 'gcc', coverage: true })
+    store.update({ library: { coverage: 'yes' as unknown as boolean } })
+    expect(store.get().library.coverage).toBe(true)
   })
 
   it('型が違う値は無視する', () => {
@@ -52,7 +62,7 @@ describe('createSettingsStore', () => {
   it('一部だけのファイルは、足りない項目を既定値で補う', () => {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, '{"log":{"enabled":false}}')
-    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '' }, library: { gccPath: '' }, history: { limit: 100 } })
+    expect(createSettingsStore(file).get()).toEqual({ log: { enabled: false, dir: '' }, library: { gccPath: '', coverage: false }, history: { limit: 100 } })
   })
 
   describe('実行履歴の保持件数（#84）', () => {

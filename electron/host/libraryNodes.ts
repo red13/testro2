@@ -13,7 +13,12 @@ export type LibraryOptions = {
    * （コマンドラインからの実行では、アタッチする人がいないので待たない）
    */
   allowWaitDebugger?: boolean
+  /** カバレッジを取る（#70。Settings の値）。リンクに -lgcov を足し、Stop のときに1つずつ正常終了させる */
+  coverage?: boolean
 }
+
+/** カバレッジを取るとき、ホストの正常終了を待つ時間（.gcda の書き出しを待つ。強制終了すると .gcda が出ないため） */
+export const COVERAGE_QUIT_TIMEOUT_MS = 30_000
 
 export type LibraryNodes = {
   /** ノードID → エンジンに渡す振る舞い */
@@ -93,6 +98,7 @@ export const createLibraryBehavior = (host: DeviceHost, config: SimConfig): Node
  * ライブラリを紐付けたノードごとに、デバイスホストをビルドして起動し、エンジンの振る舞いを返す。
  * 1つでも失敗したら、起動済みのものを止めてエラーを投げる（エラーはまとめて1つのメッセージにする）
  * @param onOutput ユーザーのコードの出力（1行ずつ）
+ * @param onWarning 警告（カバレッジを取っているのにホストが正常終了しなかったときなど。#70）
  * @param onStarted デバイスホストを起動したとき（プロセス ID と実行ファイルのパス。#68）。
  *   デバッガを待つノード（#69）は、プロセスを作った直後に waiting = true で、アタッチされて動き始めたら waiting = false で呼ぶ
  */
@@ -101,11 +107,25 @@ export const startLibraryNodes = async (
   options: LibraryOptions,
   onOutput: (nodeId: string, text: string) => void,
   onStarted: (nodeId: string, pid: number, exe: string, waiting: boolean) => void = () => {},
+  onWarning: (nodeId: string, message: string) => void = () => {},
 ): Promise<LibraryNodes> => {
   const targets = libraryTargets(config)
-  const hosts: DeviceHost[] = []
+  const hosts: { host: DeviceHost; nodeId: string }[] = []
+  const coverage = options.coverage === true
+  const noGcda = 'カバレッジのデータ（.gcda）は出力されません'
   const stopAll = async () => {
-    await Promise.all(hosts.map(h => h.quit()))
+    if (!coverage) {
+      await Promise.all(hosts.map(h => h.host.quit()))
+      return
+    }
+    // カバレッジを取るときは1つずつ終了させる。同じライブラリを複数のノードで使うと、
+    // 同時に終了したホストが同じ .gcda に同時に書き込んで壊すため
+    for (const { host, nodeId } of hosts) {
+      if (!host.running) continue
+      if (!(await host.quit(COVERAGE_QUIT_TIMEOUT_MS))) {
+        onWarning(nodeId, `警告: ライブラリのプロセスが ${COVERAGE_QUIT_TIMEOUT_MS / 1000} 秒以内に終了しなかったため、強制終了しました。${noGcda}`)
+      }
+    }
   }
 
   // 実行ファイルはノード名で名付ける（#67）。前に作った、今のノードにないものは消す
@@ -119,6 +139,7 @@ export const startLibraryNodes = async (
     fileStem: stems.get(node.id)!,
     nodeName: node.name,
     libraryPath: node.device.library!.path,
+    coverage,
   })))
   const failures = builds.flatMap(b => (b.status === 'rejected' ? [(b.reason as Error).message] : []))
   if (failures.length > 0) throw new Error(failures.join('\n'))
@@ -140,9 +161,15 @@ export const startLibraryNodes = async (
       }).catch(err => {
         throw new Error(`「${node.name}」のライブラリを起動できませんでした: ${(err as Error).message}`)
       })
-      hosts.push(host)
+      hosts.push({ host, nodeId: node.id })
       onStarted(node.id, host.pid, exe, false)
       host.on('output', line => onOutput(node.id, line))
+      // 異常終了すると .gcda は出ない（#70）
+      if (coverage) {
+        host.on('exit', e => {
+          if (!e.expected) onWarning(node.id, `警告: ライブラリのプロセスが異常終了したため、${noGcda}`)
+        })
+      }
       behaviors[node.id] = createLibraryBehavior(host, config)
     }
   } catch (err) {

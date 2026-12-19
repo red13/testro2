@@ -174,16 +174,24 @@ export class DeviceHost extends EventEmitter<HostEvents> {
     return this.call(MSG_TIMER, Buffer.concat([timeBytes(now), body]))
   }
 
-  /** 正常終了させる（gcov のカバレッジを出力させるため）。終わらなければ強制終了する */
-  async quit(): Promise<void> {
-    if (this.exited) return
+  /**
+   * 正常終了させる（gcov のカバレッジを出力させるため）。timeoutMs 待っても終わらなければ強制終了する。
+   * 自分で終了したら true、強制終了したら false を返す（すでに終了していたら true）
+   */
+  async quit(timeoutMs = QUIT_TIMEOUT_MS): Promise<boolean> {
+    if (this.exited) return true
     this.quitting = true
     const exited = new Promise<void>(resolve => this.once('exit', () => resolve()))
     this.write(MSG_QUIT, Buffer.alloc(0))
     this.child.stdin.end()
-    const timer = setTimeout(() => this.kill(), QUIT_TIMEOUT_MS)
+    let forced = false
+    const timer = setTimeout(() => {
+      forced = true
+      this.kill()
+    }, timeoutMs)
     await exited
     clearTimeout(timer)
+    return !forced
   }
 
   /** 強制終了する */

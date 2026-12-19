@@ -183,6 +183,18 @@ suite('デバイスホスト', () => {
     }
   })
 
+  it('quit は、時間内に自分で終了したら true、強制終了したら false を返す（#70）', async () => {
+    const quick = await startHost(library('echo', 'a'))
+    expect(await quick.quit()).toBe(true)
+    // 400ms かかるタイマーの処理中に、100ms で打ち切る
+    const slow = await startHost(library('slow', 'a'))
+    await slow.init(0)
+    const busy = slow.timer(100, 1).catch(() => 'killed')
+    await new Promise(r => setTimeout(r, 50))
+    expect(await slow.quit(100)).toBe(false)
+    expect(await busy).toBe('killed')
+  })
+
   it('ライブラリの中でクラッシュしても testro2 は落ちず、エラーになる。以後の呼び出しもエラー', async () => {
     const host = await startHost(library('misbehave', 'a'))
     const exited = new Promise<{ expected: boolean }>(r => host.once('exit', e => r(e)))
@@ -366,6 +378,44 @@ suite('周期送信・タイマー（#33）', () => {
       connections: [createConnection(ext.id, dev.id), createConnection(dev.id, other.id)],
     }))
   }
+
+  it('カバレッジ（#70）：--coverage でビルドした .a を2つのノードで使っても、.gcda に両方の実行分が足し合わされる', async () => {
+    const covDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-cov-'))
+    const src = path.join(here, 'fixtures', 'echo.c')
+    const obj = path.join(covDir, 'echo.o')
+    execFileSync(gcc, ['-c', '-g', '-O0', '--coverage', `-I${here}`, '-o', obj, src])
+    const lib = path.join(covDir, 'libecho.a')
+    execFileSync(ar, ['rcs', lib, obj])
+
+    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, color: 'primary', role: 'external' })
+    const a = createDeviceNode({ name: 'A', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    const b = createDeviceNode({ name: 'B', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    const cfg: SimConfig = JSON.parse(JSON.stringify({ nodes: [ext, a, b], connections: [createConnection(ext.id, a.id), createConnection(ext.id, b.id)] }))
+    const warnings: string[] = []
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir: fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-covb-')), coverage: true },
+      () => {}, () => {}, (_, m) => warnings.push(m))
+    const engine = new VirtualEngine(cfg, libs.behaviors)
+    try {
+      engine.inject(ext.id, a.id, bytes('to-a'))
+      engine.inject(ext.id, b.id, bytes('to-b'))
+      await engine.runUntil(100)
+    } finally {
+      await libs.stop()
+    }
+    expect(warnings).toEqual([])
+    expect(fs.existsSync(path.join(covDir, 'echo.gcda'))).toBe(true)
+    // gcov で、on_receive の memcpy の行が2回（A と B の分）実行されたことを確かめる
+    const gcov = path.isAbsolute(gcc) ? path.join(path.dirname(gcc), `gcov${exe}`) : 'gcov'
+    const report = execFileSync(gcov, ['-t', '-o', covDir, src], { cwd: covDir, encoding: 'utf8' })
+    expect(report.split('\n').find(l => l.includes('memcpy('))).toMatch(/^\s*2\*?:/)
+  }, 60_000)
+
+  it('カバレッジがオンでも、--coverage なしのライブラリは今どおり動く（#70）', async () => {
+    const cfg = config(library('echo', 'a'))
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir, coverage: true }, () => {})
+    expect(libs.count).toBe(1)
+    await libs.stop()
+  }, 60_000)
 
   it('「起動時にデバッガを待つ」は画面からの実行だけ。使わない設定（コマンドライン）では待たずに動く（#69）', async () => {
     const cfg = config(library('echo', 'a'))
