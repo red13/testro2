@@ -1,6 +1,7 @@
 import { reactive, readonly } from 'vue'
 import type { ScenarioRunResult } from '../shared/scenario'
 import { whenSynced } from './architecture'
+import { clearHosts } from './simulation'
 
 // シナリオの実行（#23）の状態。実行は main で行い、進捗を受け取って表示する
 
@@ -38,6 +39,7 @@ export const runScenario = async (file: string) => {
   ensureSubscribed()
   state.running = file
   state.error = ''
+  clearHosts()
   try {
     // 画面で直前に行った構成の変更が main に届いてから実行する
     await whenSynced()

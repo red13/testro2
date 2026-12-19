@@ -137,6 +137,11 @@ export class DeviceHost extends EventEmitter<HostEvents> {
     return !this.exited
   }
 
+  /** プロセス ID（gdb -p でアタッチするため。#68） */
+  get pid(): number {
+    return this.child.pid ?? 0
+  }
+
   /** 開始時に testro2_init（ある場合）を呼ぶ */
   init(now: number): Promise<CallResult> {
     return this.call(MSG_INIT, timeBytes(now))
