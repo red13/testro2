@@ -22,7 +22,17 @@ testro2 の新しいプロジェクトの構成（ゾーン型の E/E アーキ�
 | `diag_version.yaml` | Tester `diag=version` → CGW が `version=1.0.0` を返す |
 | `unknown_data.yaml` | 不明なデータには `error=unknown` が返り、ほかのノードには何も届かない |
 
-## 試しかた
+## いちばん早い試しかた（紐付け済みのプロジェクトを開く）
+
+testro2-library-sample の [`testro2/`](https://github.com/red13/testro2-library-sample/tree/main/testro2) に、この構成で3つのライブラリを相対パスで紐付け済みのプロジェクトと、ここのシナリオを含むシナリオ一式（11 本）があります。コピーやライブラリの選択は要りません。
+
+1. testro2-library-sample をビルドする（MSYS2 UCRT64 のシェルで `./build.sh`）
+2. testro2 の **Open** で、testro2-library-sample の `testro2/zonal.testro.json` を開く
+3. Scenarios 画面で各シナリオを ▶ 実行する（すべて成功する）
+
+自分のプロジェクトでこのフォルダのシナリオを使うときは、下の手順で進めます。
+
+## 試しかた（自分のプロジェクトで使う）
 
 1. testro2-library-sample をビルドする（MSYS2 UCRT64 のシェルで `./build.sh`）。`build/out` に `libcgw`・`libzone_front`・`libzone_rear` の `.a` / `.dll` ができる
 2. testro2 を起動する（プロジェクトを開いていなければ、ゾーン型の構成で始まる）。ツールバーの **Save As** で、好きなフォルダに保存する
