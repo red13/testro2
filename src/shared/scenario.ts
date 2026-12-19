@@ -492,6 +492,10 @@ export type ScenarioApi = {
   cancel(): Promise<void>
   /** シナリオのファイル名 → 保存済みの最新の結果（プロジェクトを保存していなければ空） */
   latestResults(): Promise<Record<string, ScenarioRunResult>>
+  /** シナリオの実行履歴（#24）。保存済みの結果を、新しい順に返す（シナリオの id でまとめる） */
+  history(file: string): Promise<ScenarioRunResult[]>
+  /** 結果ファイルに記録された通信ログファイルを開く（#24） */
+  openLog(resultFile: string): Promise<void>
   /** 実行の進捗を購読する。戻り値で購読解除 */
   onProgress(listener: (result: ScenarioRunResult) => void): () => void
 }
@@ -571,12 +575,17 @@ export type ScenarioRunResult = {
   logFile: string | null
   /** この結果を保存したファイル（#38。保存前・保存できなかったときはなし） */
   resultFile?: string
+  /** 実行したときのシナリオの内容（YAML。#24。あとでシナリオを編集しても、当時の内容が分かるように） */
+  source?: string
 }
 
 /** 結果を置くフォルダ（プロジェクトファイルと同じフォルダの下） */
 export const RESULT_DIR_NAME = 'results'
 export const RESULT_FORMAT = 'testro2-scenario-result'
 export const RESULT_FORMAT_VERSION = 1
+
+/** シナリオ（id）ごとに残す実行結果の数（#24）。超えたら古いものから削除する */
+export const HISTORY_LIMIT = 100
 
 /**
  * 結果ファイル（results/日時_シナリオ名.json）の中身（#38）。

@@ -8,7 +8,7 @@ import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
 import { defaultGccPath } from './host/build'
 import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
-import { resultsDir, saveResult, latestResults } from './project/results'
+import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult } from './project/results'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
 
@@ -215,7 +215,8 @@ ipcMain.handle(SCENARIO_CHANNEL.create, (_, name: string) =>
 ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   const dir = requireScenarioDir()
   const architecture = project.getArchitecture()
-  const { scenario, issues } = parseScenarioText(readScenario(dir, file), architecture)
+  const source = readScenario(dir, file)
+  const { scenario, issues } = parseScenarioText(source, architecture)
   if (!scenario) {
     throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
   }
@@ -230,11 +231,16 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   } finally {
     project.setLocked(false)
   }
+  // 実行したときのシナリオの内容も残す（#24）
+  result = { ...result, source }
   // 結果をファイルに残す（#38）。保存できなくても結果は画面に出す
   const projectFile = project.snapshot().filePath
   if (projectFile) {
     try {
-      result = { ...result, resultFile: saveResult(resultsDir(projectFile), result) }
+      const resultDir = resultsDir(projectFile)
+      result = { ...result, resultFile: saveResult(resultDir, result) }
+      // シナリオごとに残す数を超えたら、古いものから削除する（#24）
+      pruneResults(resultDir, result.id)
       progress(result)
     } catch (err) {
       console.error('シナリオの結果を保存できませんでした', err)
@@ -245,6 +251,26 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
 ipcMain.handle(SCENARIO_CHANNEL.latestResults, () => {
   const file = project.snapshot().filePath
   return file ? latestResults(resultsDir(file)) : {}
+})
+ipcMain.handle(SCENARIO_CHANNEL.history, (_, file: string) => {
+  const projectFile = project.snapshot().filePath
+  if (!projectFile) return []
+  // シナリオの id でまとめる（名前やファイル名を変えても、同じシナリオの履歴になる）
+  const id = listScenarios(scenarioDir(projectFile), project.getArchitecture()).find(s => s.file === file)?.id
+  return id ? resultHistory(resultsDir(projectFile), id) : []
+})
+ipcMain.handle(SCENARIO_CHANNEL.openLog, async (_, resultFile: string) => {
+  const projectFile = project.snapshot().filePath
+  if (!projectFile || typeof resultFile !== 'string') throw new Error('結果ファイルがありません')
+  // 開くのは、このプロジェクトの results/ にある結果ファイルに記録された通信ログだけ
+  const dir = resultsDir(projectFile)
+  const target = path.resolve(resultFile)
+  if (path.dirname(target) !== path.resolve(dir)) throw new Error('このプロジェクトの結果ファイルではありません')
+  const logFile = readResult(target)?.logFile
+  if (!logFile) throw new Error('この実行の通信ログファイルはありません（ログを出力しない設定で実行しました）')
+  if (!fs.existsSync(logFile)) throw new Error(`通信ログファイルが見つかりません: ${logFile}`)
+  const error = await shell.openPath(logFile)
+  if (error) throw new Error(error)
 })
 ipcMain.handle(SCENARIO_CHANNEL.cancel, () => sim.cancelScenario())
 ipcMain.handle(SCENARIO_CHANNEL.remove, async (_, file: string) => {

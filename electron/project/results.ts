@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  HISTORY_LIMIT,
   RESULT_DIR_NAME,
   RESULT_FORMAT,
   RESULT_FORMAT_VERSION,
@@ -9,7 +10,8 @@ import {
 } from '../../src/shared/scenario'
 
 // シナリオの実行結果のファイル（#38）。実行のたびに1ファイル（JSON）を、
-// プロジェクトファイルと同じフォルダの results/ に書く。実行履歴（#24）もここから読む
+// プロジェクトファイルと同じフォルダの results/ に書く。実行履歴（#24）もここから読み、
+// シナリオ（id）ごとに HISTORY_LIMIT 件を超えたら古いものから削除する
 
 export const resultsDir = (projectFile: string): string => path.join(path.dirname(projectFile), RESULT_DIR_NAME)
 
@@ -53,21 +55,41 @@ export const readResult = (file: string): ScenarioRunResult | null => {
   }
 }
 
-/** シナリオのファイル名 → 最新の結果（フォルダがなければ空） */
-export const latestResults = (dir: string): Record<string, ScenarioRunResult> => {
+/** フォルダの中の結果ファイルをすべて読む（フォルダがなければ空。testro2 の結果ファイルでないものは除く） */
+const readAll = (dir: string): ScenarioRunResult[] => {
   let names: string[]
   try {
     names = fs.readdirSync(dir).filter(n => n.endsWith('.json'))
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []
     throw err
   }
+  return names.map(name => readResult(path.join(dir, name))).filter((r): r is ScenarioRunResult => r !== null)
+}
+
+/** シナリオのファイル名 → 最新の結果（フォルダがなければ空） */
+export const latestResults = (dir: string): Record<string, ScenarioRunResult> => {
   const latest: Record<string, ScenarioRunResult> = {}
-  for (const name of names) {
-    const result = readResult(path.join(dir, name))
-    if (!result) continue
+  for (const result of readAll(dir)) {
     const current = latest[result.file]
     if (!current || result.startedAt > current.startedAt) latest[result.file] = result
   }
   return latest
+}
+
+/**
+ * シナリオの実行履歴（#24）。シナリオの id が同じ結果を、新しい順に返す。
+ * id でまとめるので、シナリオの名前やファイル名を変えても、それ以前の結果が同じシナリオの履歴になる
+ */
+export const resultHistory = (dir: string, id: string): ScenarioRunResult[] =>
+  readAll(dir).filter(r => r.id === id).sort((a, b) => b.startedAt - a.startedAt)
+
+/**
+ * シナリオ（id）ごとに、新しいものから limit 件だけ結果ファイルを残し、それより古いものを削除する（#24）。
+ * 削除したファイルの数を返す
+ */
+export const pruneResults = (dir: string, id: string, limit = HISTORY_LIMIT): number => {
+  const old = resultHistory(dir, id).slice(limit)
+  for (const r of old) if (r.resultFile) fs.rmSync(r.resultFile, { force: true })
+  return old.length
 }
