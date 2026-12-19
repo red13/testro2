@@ -1,0 +1,10 @@
+version: 1
+id: 3f0b6c1e-6a52-4d0e-9a51-7c2f0a8e1004
+name: 不明なデータを送ると、エラーが返り、ほかのノードには何も届かない
+req: [REQ-COMMON-001]
+when:
+  - send:   { from: Switch, to: ZoneFront, text: "wiper=on" }
+then:
+  - expect: { from: ZoneFront, to: Switch, text: "error=unknown" }
+  - expect_none: { to: Lamp }
+  - expect_none: { to: DoorLock }

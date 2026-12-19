@@ -19,7 +19,7 @@ gcc -shared -g echo.c -o libecho.dll
 
 ## testro2 での使い方
 
-1. System Architecture で、外部のノード（例: Test Runner）とテスト対象のノードを内部キューでつなぐ
+1. System Architecture で、外部のノード（例: Tester）とテスト対象のノードを内部キューでつなぐ
 2. テスト対象のノードを右クリック →「Edit Configuration」→「ライブラリ」で `libecho.a` か `libecho.dll` を選ぶ
 3. Settings の「ライブラリ」で、MSYS2 の gcc（例: `C:\msys64\ucrt64\bin\gcc.exe`）を指定する（既定の場所なら不要）
 4. ▶ Start → 外部のノードからテスト対象へのコネクションを右クリック →「Send Data」で送ると、同じデータが返ってくる

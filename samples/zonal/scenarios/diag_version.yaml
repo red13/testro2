@@ -1,0 +1,8 @@
+version: 1
+id: 3f0b6c1e-6a52-4d0e-9a51-7c2f0a8e1003
+name: 診断ツールで版数を問い合わせると、ゲートウェイが版数を返す
+req: [REQ-DIAG-001]
+when:
+  - send:   { from: Tester, to: CGW, text: "diag=version" }
+then:
+  - expect: { from: CGW, to: Tester, text: "version=1.0.0" }
