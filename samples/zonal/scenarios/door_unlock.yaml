@@ -1,0 +1,15 @@
+version: 1
+id: 3f0b6c1e-6a52-4d0e-9a51-7c2f0a8e1002
+name: 施錠中にスイッチで解錠すると、後方のドアロックに解錠の指示が届く
+req: [REQ-DOOR-001]
+# ゾーンをまたぐ流れ（Switch → ZoneFront → CGW → ZoneRear → DoorLock）
+given:   # 施錠した状態にする
+  - send:   { from: Switch, to: ZoneFront, text: "door=lock" }
+  - expect: { from: ZoneRear, to: DoorLock, text: "lock" }
+when:
+  - send:   { from: Switch, to: ZoneFront, text: "door=unlock" }
+then:
+  # expect_none は expect より前に書く（expect の後に書くと、期待した受信より先に届いた受信を見逃す。#90）
+  # ランプは変わらない
+  - expect_none: { to: Lamp }
+  - expect: { from: ZoneRear, to: DoorLock, text: "unlock" }

@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import type { AppSettings, SettingsPatch } from '../shared/model'
+import {
+  type AppSettings,
+  type SettingsPatch,
+  DEFAULT_HISTORY_LIMIT,
+  HISTORY_UNLIMITED,
+  MAX_HISTORY_LIMIT,
+  isValidHistoryLimit,
+  reducesHistory,
+} from '../shared/model'
 
 const settings = ref<AppSettings | null>(null)
 const defaultLogDir = ref('')
@@ -20,6 +28,36 @@ const isDefaultDir = computed(() => !settings.value?.log.dir)
 const effectiveGcc = computed(() => settings.value?.library.gccPath || defaultGccPath.value)
 const isDefaultGcc = computed(() => !settings.value?.library.gccPath)
 
+// ---- 実行履歴の保持件数（#84） ----
+/** 入力中の値（保存するまで設定には反映しない） */
+const historyUnlimited = ref(false)
+const historyInput = ref('')
+
+const resetHistoryDraft = () => {
+  const limit = settings.value?.history.limit ?? DEFAULT_HISTORY_LIMIT
+  historyUnlimited.value = limit === HISTORY_UNLIMITED
+  historyInput.value = String(limit === HISTORY_UNLIMITED ? DEFAULT_HISTORY_LIMIT : limit)
+}
+
+/** 入力中の値（無制限なら 0）。正しくなければ null */
+const historyDraft = computed<number | null>(() => {
+  if (historyUnlimited.value) return HISTORY_UNLIMITED
+  const text = historyInput.value.trim()
+  if (!/^\d+$/.test(text)) return null
+  const n = Number(text)
+  return n >= 1 && isValidHistoryLimit(n) ? n : null
+})
+const historyChanged = computed(() => settings.value !== null && historyDraft.value !== settings.value.history.limit)
+/** 前の設定より少ない件数にしようとしている（保存すると古い結果が削除される） */
+const historyReducing = computed(() =>
+  settings.value !== null && historyDraft.value !== null && reducesHistory(settings.value.history.limit, historyDraft.value))
+
+const saveHistory = async () => {
+  if (historyDraft.value === null) return
+  await save({ history: { limit: historyDraft.value } })
+  resetHistoryDraft()
+}
+
 onMounted(async () => {
   const s = api()
   if (!s) {
@@ -31,6 +69,7 @@ onMounted(async () => {
     settings.value = result.settings
     defaultLogDir.value = result.defaultLogDir
     defaultGccPath.value = result.defaultGccPath
+    resetHistoryDraft()
   } catch (err) {
     error.value = `設定を読み込めませんでした: ${message(err)}`
   }
@@ -125,6 +164,36 @@ const openDir = async () => {
         <button type="button" class="btn" :disabled="isDefaultGcc" @click="save({ library: { gccPath: '' } })">既定に戻す</button>
       </div>
     </section>
+
+    <section v-if="settings" class="section">
+      <h3>実行履歴</h3>
+      <p class="hint">シナリオの実行結果（プロジェクトの results/）を、シナリオごとに何件残すかを指定します。件数を超えた古い結果は、次にそのシナリオを実行して結果を保存したときに削除します（画面からの実行・コマンドラインからの実行とも）。</p>
+
+      <div class="row">
+        <span class="label">件数</span>
+        <input v-model="historyInput" class="number" type="number" min="1" :max="MAX_HISTORY_LIMIT" step="1"
+               :disabled="historyUnlimited" @keydown.enter="saveHistory" />
+        <span>件</span>
+        <label class="toggle inline">
+          <input v-model="historyUnlimited" type="checkbox" />
+          <span>無制限（削除しない）</span>
+        </label>
+        <span v-if="settings.history.limit === DEFAULT_HISTORY_LIMIT" class="badge">既定</span>
+      </div>
+
+      <p v-if="historyDraft === null" class="error">1〜{{ MAX_HISTORY_LIMIT }} の整数を入力してください</p>
+      <p v-else-if="historyReducing" class="warning">
+        前の設定（{{ settings.history.limit === HISTORY_UNLIMITED ? '無制限' : `${settings.history.limit} 件` }}）より少なくなります。
+        保存すると、{{ historyDraft }} 件を超えた古い実行結果は、各シナリオを次に実行したときにまとめて削除されます（元に戻せません）。
+      </p>
+
+      <div class="actions">
+        <button type="button" class="btn" :disabled="!historyChanged || historyDraft === null" @click="saveHistory">保存</button>
+        <button type="button" class="btn" :disabled="!historyChanged" @click="resetHistoryDraft">元に戻す</button>
+        <button type="button" class="btn" :disabled="settings.history.limit === DEFAULT_HISTORY_LIMIT && !historyChanged"
+                @click="historyUnlimited = false; historyInput = String(DEFAULT_HISTORY_LIMIT)">既定（{{ DEFAULT_HISTORY_LIMIT }} 件）にする</button>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -174,6 +243,37 @@ h3 {
 
 .row.disabled {
   opacity: 0.5;
+}
+
+.number {
+  width: 110px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-main);
+  padding: 6px 10px;
+  font-family: inherit;
+}
+
+.number:disabled {
+  opacity: 0.5;
+}
+
+.toggle.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+}
+
+.warning {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  line-height: 1.6;
 }
 
 .toggle {

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ProjectStore, parseProjectFile, serializeProject, validateArchitecture } from './store'
+import { ProjectStore, parseProjectFile, resolveLibraryPaths, serializeProject, toProjectRelativePath, validateArchitecture } from './store'
 import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
 
 const node = (id: string, name: string, x = 0, y = 0) =>
@@ -96,9 +96,20 @@ describe('ノードの役割（テスト対象 / 外部）', () => {
     expect(parseProjectFile(JSON.stringify(old)).nodes[0].role).toBe('target')
   })
 
-  it('既定の構成では、Test Runner が外部、それ以外がテスト対象', () => {
+  it('既定の構成（ゾーン型）では、CGW とゾーン ECU がテスト対象、それ以外が外部（#64）', () => {
     const roles = new ProjectStore().getArchitecture().nodes.map(n => `${n.name}:${n.role}`)
-    expect(roles).toEqual(['Test Runner:external', 'Testee:target', 'Stub:target'])
+    expect(roles).toEqual([
+      'Tester:external', 'CGW:target', 'ZoneFront:target', 'ZoneRear:target',
+      'Switch:external', 'Lamp:external', 'DoorLock:external',
+    ])
+    // 構成の検証を通り（ノード名の重複なし）、すべて内部キューでつながっている
+    const arch = new ProjectStore().getArchitecture()
+    expect(validateArchitecture(JSON.parse(JSON.stringify(arch))).ok).toBe(true)
+    const name = (id: string) => arch.nodes.find(n => n.id === id)?.name
+    expect(arch.connections.map(c => `${name(c.from)}-${name(c.to)}:${c.transport}`)).toEqual([
+      'Tester-CGW:queue', 'CGW-ZoneFront:queue', 'CGW-ZoneRear:queue',
+      'Switch-ZoneFront:queue', 'ZoneFront-Lamp:queue', 'ZoneRear-DoorLock:queue',
+    ])
   })
 
   it('役割を設定して保存し、新しいストアで読み込むと元どおり', () => {
@@ -133,6 +144,26 @@ describe('ライブラリの紐付け', () => {
   })
 })
 
+describe('ライブラリの相対パス（#74）', () => {
+  const withLib = (p: string): Architecture => ({ nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library: { path: p } } }], connections: [] })
+  const libOf = (a: Architecture) => a.nodes[0].device.library?.path
+
+  it('相対パスは、プロジェクトファイルのフォルダから数える', () => {
+    const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+    expect(libOf(resolveLibraryPaths(withLib('lib/libecu.a'), projectFile))).toBe(path.join(os.tmpdir(), 'work', 'lib', 'libecu.a'))
+    expect(libOf(resolveLibraryPaths(withLib('../build/libecu.dll'), projectFile))).toBe(path.join(os.tmpdir(), 'build', 'libecu.dll'))
+  })
+
+  it('絶対パス（Windows の書き方も）・未保存のプロジェクト・ライブラリなしのノードはそのまま', () => {
+    const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+    const abs = path.join(os.tmpdir(), 'libecu.a')
+    expect(libOf(resolveLibraryPaths(withLib(abs), projectFile))).toBe(abs)
+    expect(libOf(resolveLibraryPaths(withLib('C:\\work\\libecu.a'), projectFile))).toBe('C:\\work\\libecu.a')
+    expect(libOf(resolveLibraryPaths(withLib('lib/libecu.a'), null))).toBe('lib/libecu.a')
+    expect(resolveLibraryPaths(sample(), projectFile)).toEqual(sample())
+  })
+})
+
 describe('parseProjectFile', () => {
   it('serializeProject で書いた内容を読み戻せる', () => {
     const text = serializeProject(sample())
@@ -163,7 +194,7 @@ describe('ProjectStore', () => {
 
   it('最初は未保存の変更なし・ファイルなし', () => {
     expect(store.snapshot()).toMatchObject({ filePath: null, dirty: false, revision: 0, locked: false })
-    expect(new ProjectStore().snapshot().architecture.nodes).toHaveLength(3) // 既定の構成
+    expect(new ProjectStore().snapshot().architecture.nodes).toHaveLength(7) // 既定の構成（ゾーン型）
   })
 
   it('更新すると構成が変わり、未保存になって変更が通知される', () => {
@@ -251,5 +282,38 @@ describe('ProjectStore', () => {
     expect(() => store.openFrom(other)).toThrow(/testro2 のプロジェクトファイルではありません/)
     expect(() => store.openFrom(path.join(dir, 'missing.testro.json'))).toThrow()
     expect(store.snapshot()).toEqual(before)
+  })
+})
+
+describe('toProjectRelativePath（#80）', () => {
+  const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+  const inWork = (...p: string[]) => path.join(os.tmpdir(), 'work', ...p)
+
+  it('プロジェクトのフォルダの下は、相対パス（/ 区切り）にする', () => {
+    expect(toProjectRelativePath(inWork('lib', 'libecu.a'), projectFile)).toBe('lib/libecu.a')
+    expect(toProjectRelativePath(inWork('libecu.dll'), projectFile)).toBe('libecu.dll')
+  })
+
+  it('フォルダの外・未保存のプロジェクトは、選んだ絶対パスのまま', () => {
+    const outside = path.join(os.tmpdir(), 'other', 'libecu.a')
+    expect(toProjectRelativePath(outside, projectFile)).toBe(outside)
+    expect(toProjectRelativePath(inWork('lib', 'libecu.a'), null)).toBe(inWork('lib', 'libecu.a'))
+    // 名前が work で始まるだけの隣のフォルダは外
+    const sibling = path.join(os.tmpdir(), 'work2', 'libecu.a')
+    expect(toProjectRelativePath(sibling, projectFile)).toBe(sibling)
+  })
+
+  it('Windows：下のフォルダは / 区切りの相対パス、別のドライブは絶対パスのまま', () => {
+    const win = 'C:\\work\\system.testro.json'
+    expect(toProjectRelativePath('C:\\work\\build\\out\\libecu.dll', win, path.win32)).toBe('build/out/libecu.dll')
+    expect(toProjectRelativePath('D:\\libs\\libecu.dll', win, path.win32)).toBe('D:\\libs\\libecu.dll')
+    expect(toProjectRelativePath('C:\\other\\libecu.dll', win, path.win32)).toBe('C:\\other\\libecu.dll')
+  })
+
+  it('相対パスにしたものは、resolveLibraryPaths で元の場所に戻る', () => {
+    const lib = inWork('build', 'libecu.a')
+    const node = { ...sample().nodes[0], device: { ...sample().nodes[0].device, library: { path: toProjectRelativePath(lib, projectFile) } } }
+    const resolved = resolveLibraryPaths({ nodes: [node], connections: [] }, projectFile)
+    expect(resolved.nodes[0].device.library?.path).toBe(lib)
   })
 })

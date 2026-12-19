@@ -304,6 +304,84 @@ describe('runScenario', () => {
     })
   })
 
+  describe('順不同グループ unordered（#42）', () => {
+    /** BOTH は ctrl へ A → alarm へ B、REVERSE はその逆順、ONE は ctrl へ A だけ、AX は ctrl へ A → X、LATER は 1500ms 後に B */
+    const gw = (ids: ReturnType<typeof system>): NodeBehavior => ({
+      receive(ctx, m) {
+        const t = text(m.bytes)
+        const a = () => ctx.send(ids.ctrl, utf8('A'))
+        const b = () => ctx.send(ids.alarm, utf8('B'))
+        if (t === 'BOTH') { a(); b() }
+        if (t === 'REVERSE') { b(); a() }
+        if (t === 'ONE') a()
+        if (t === 'AX') { a(); ctx.send(ids.ctrl, utf8('X')) }
+        if (t === 'LATER') { a(); ctx.after(1500, b) }
+        if (t === 'DONE') ctx.send(ids.ctrl, utf8('DONE'))
+      },
+    })
+    const runGroup = (send: string, then: unknown[]) => {
+      const ids = system()
+      const engine = new VirtualEngine(ids.config, { [ids.gw]: gw(ids) })
+      return runScenario(engine, ids.config, scenarioOf(ids.config, {
+        when: [{ send: { from: 'ctrl', to: 'gw', text: send } }],
+        then,
+      }), { file: 'a.yaml', logFile: null })
+    }
+    const both = (extra: Record<string, unknown> = {}) => ({
+      unordered: [
+        { expect: { from: 'gw', to: 'ctrl', text: 'A' } },
+        { expect: { from: 'gw', to: 'alarm', text: 'B' } },
+      ],
+      ...extra,
+    })
+
+    it('A → B の順でも B → A の順でも成功する（issue の完了条件）', async () => {
+      for (const send of ['BOTH', 'REVERSE']) {
+        const result = await runGroup(send, [both()])
+        expect(result.outcome).toBe('passed')
+        expect(result.steps[1]).toMatchObject({ status: 'passed', label: 'unordered [expect gw → ctrl text "A"; expect gw → alarm text "B"]' })
+      }
+    })
+
+    it('片方しか来なければ失敗し、届かなかった条件を示す（issue の完了条件）', async () => {
+      const result = await runGroup('ONE', [both()])
+      expect(result.outcome).toBe('failed')
+      expect(result.steps[1]).toMatchObject({
+        status: 'failed',
+        endVt: 1000,
+        expected: 'gw → alarm text "B"',
+        actual: [{ vt: 0, from: 'gw', to: 'ctrl', bytes: Array.from(utf8('A')) }],
+      })
+      expect(result.steps[1].message).toMatch(/1000ms 以内に、順不同グループの 2 件のうち 1 件の受信が届きませんでした/)
+    })
+
+    it('範囲はグループに書いたものを使う', async () => {
+      expect((await runGroup('LATER', [both()])).outcome).toBe('failed')
+      const result = await runGroup('LATER', [both({ within: '2s' })])
+      expect(result.outcome).toBe('passed')
+      expect(result.steps[1]).toMatchObject({ startVt: 0, endVt: 1500 })
+    })
+
+    it('1つの受信は1つの expect にしか使わない。条件が重なっても、全体として割り当てられれば成功', async () => {
+      // 1つ目は何でもよく、2つ目は A。届くのは A → X。A を1つ目に使うと2つ目が足りないが、X を1つ目に回せばよい
+      const loose = { unordered: [{ expect: { to: 'ctrl' } }, { expect: { to: 'ctrl', text: 'A' } }] }
+      expect((await runGroup('AX', [loose])).outcome).toBe('passed')
+      // 同じ A を2回期待しても、A は1回しか届かないので失敗
+      const twice = { unordered: [{ expect: { to: 'ctrl', text: 'A' } }, { expect: { to: 'ctrl', text: 'A' } }] }
+      expect((await runGroup('AX', [twice])).outcome).toBe('failed')
+    })
+
+    it('グループのあとの expect は、グループで使った最後の受信より後から探す', async () => {
+      const result = await runGroup('AX', [
+        { unordered: [{ expect: { to: 'ctrl', text: 'X' } }] },
+        { expect: { to: 'ctrl', text: 'A' } },
+      ])
+      // A は X より前に届いているので、後の expect には使えない
+      expect(result.outcome).toBe('failed')
+      expect(result.steps.map(s => s.status)).toEqual(['passed', 'passed', 'failed'])
+    })
+  })
+
   it('given で失敗したら「失敗」ではなく「前提エラー」（#40）', async () => {
     const result = await run({
       given: [{ send: { from: 'ctrl', to: 'gw', text: 'PING' } }, { expect: { to: 'ctrl', text: 'READY' } }],

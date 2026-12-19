@@ -5,12 +5,13 @@ import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
-import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
+import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
 import { defaultGccPath } from './host/build'
 import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
-import { resultsDir, saveResult, latestResults } from './project/results'
+import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult } from './project/results'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
+import { cliArgsOf, runCommand } from './cli/run'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -171,9 +172,14 @@ ipcMain.handle(PROJECT_CHANNEL.open, async () => {
   return { canceled: false, snapshot: project.openFrom(file) }
 })
 ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
+  const projectFile = project.snapshot().filePath
+  // 今のパスが相対パスなら、プロジェクトファイルのフォルダから数えた場所を開く
+  const currentPath = typeof current === 'string' && current
+    ? (projectFile && !path.isAbsolute(current) ? path.resolve(path.dirname(projectFile), current) : current)
+    : ''
   const options: OpenDialogOptions = {
     title: 'ライブラリを選ぶ（MSYS2 UCRT64 の gcc でビルドした .a / .dll）',
-    defaultPath: typeof current === 'string' && current ? current : app.getPath('documents'),
+    defaultPath: currentPath || (projectFile ? path.dirname(projectFile) : app.getPath('documents')),
     filters: [
       { name: 'ライブラリ (*.a, *.dll)', extensions: ['a', 'dll'] },
       { name: 'すべてのファイル', extensions: ['*'] },
@@ -181,7 +187,9 @@ ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
     properties: ['openFile'],
   }
   const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
-  return result.canceled ? null : result.filePaths[0] ?? null
+  const chosen = result.canceled ? null : result.filePaths[0] ?? null
+  // プロジェクトのフォルダの下なら相対パスで保存する（#80。ほかの PC・CI でも同じ構成で動かすため）
+  return chosen && toProjectRelativePath(chosen, projectFile)
 })
 
 // ---- シナリオ（#22） ----
@@ -215,7 +223,10 @@ ipcMain.handle(SCENARIO_CHANNEL.create, (_, name: string) =>
 ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   const dir = requireScenarioDir()
   const architecture = project.getArchitecture()
-  const { scenario, issues } = parseScenarioText(readScenario(dir, file), architecture)
+  const source = readScenario(dir, file)
+  const { scenario, issues } = parseScenarioText(source, architecture)
+  // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
+  const runConfig = resolveLibraryPaths(architecture, project.snapshot().filePath)
   if (!scenario) {
     throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
   }
@@ -226,15 +237,20 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   }
   let result: ScenarioRunResult
   try {
-    result = await sim.runScenario(architecture, scenario, file, progress)
+    result = await sim.runScenario(runConfig, scenario, file, progress)
   } finally {
     project.setLocked(false)
   }
+  // 実行したときのシナリオの内容も残す（#24）
+  result = { ...result, source }
   // 結果をファイルに残す（#38）。保存できなくても結果は画面に出す
   const projectFile = project.snapshot().filePath
   if (projectFile) {
     try {
-      result = { ...result, resultFile: saveResult(resultsDir(projectFile), result) }
+      const resultDir = resultsDir(projectFile)
+      result = { ...result, resultFile: saveResult(resultDir, result) }
+      // シナリオごとに残す数を超えたら、古いものから削除する（#24）
+      pruneResults(resultDir, result.id, settings.get().history.limit)
       progress(result)
     } catch (err) {
       console.error('シナリオの結果を保存できませんでした', err)
@@ -245,6 +261,26 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
 ipcMain.handle(SCENARIO_CHANNEL.latestResults, () => {
   const file = project.snapshot().filePath
   return file ? latestResults(resultsDir(file)) : {}
+})
+ipcMain.handle(SCENARIO_CHANNEL.history, (_, file: string) => {
+  const projectFile = project.snapshot().filePath
+  if (!projectFile) return []
+  // シナリオの id でまとめる（名前やファイル名を変えても、同じシナリオの履歴になる）
+  const id = listScenarios(scenarioDir(projectFile), project.getArchitecture()).find(s => s.file === file)?.id
+  return id ? resultHistory(resultsDir(projectFile), id) : []
+})
+ipcMain.handle(SCENARIO_CHANNEL.openLog, async (_, resultFile: string) => {
+  const projectFile = project.snapshot().filePath
+  if (!projectFile || typeof resultFile !== 'string') throw new Error('結果ファイルがありません')
+  // 開くのは、このプロジェクトの results/ にある結果ファイルに記録された通信ログだけ
+  const dir = resultsDir(projectFile)
+  const target = path.resolve(resultFile)
+  if (path.dirname(target) !== path.resolve(dir)) throw new Error('このプロジェクトの結果ファイルではありません')
+  const logFile = readResult(target)?.logFile
+  if (!logFile) throw new Error('この実行の通信ログファイルはありません（ログを出力しない設定で実行しました）')
+  if (!fs.existsSync(logFile)) throw new Error(`通信ログファイルが見つかりません: ${logFile}`)
+  const error = await shell.openPath(logFile)
+  if (error) throw new Error(error)
 })
 ipcMain.handle(SCENARIO_CHANNEL.cancel, () => sim.cancelScenario())
 ipcMain.handle(SCENARIO_CHANNEL.remove, async (_, file: string) => {
@@ -312,7 +348,8 @@ const sim = createSimHandlers(event => {
 ipcMain.handle(SIM_CHANNEL.start, async () => {
   project.setLocked(true)
   try {
-    return await sim.start(project.getArchitecture())
+    // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
+    return await sim.start(resolveLibraryPaths(project.getArchitecture(), project.snapshot().filePath))
   } catch (err) {
     project.setLocked(false)
     throw err
@@ -332,4 +369,30 @@ app.on('before-quit', () => {
   void sim.stop()
 })
 
-app.whenReady().then(createWindow)
+// `testro2 run <プロジェクト>` で起動したときは、画面を出さずにシナリオを実行して終了する（#74）
+const cliArgs = cliArgsOf(process.argv, app.isPackaged)
+
+/** 標準出力・標準エラーに書き、書き終わるまで待てるようにする（終了の直前に出力が切れないように） */
+const writeLine = (stream: NodeJS.WriteStream) => (line: string) => {
+  stream.write(`${line}\n`)
+}
+const flush = (stream: NodeJS.WriteStream) => new Promise<void>(resolve => stream.write('', () => resolve()))
+
+if (cliArgs) {
+  app.whenReady().then(async () => {
+    let code = 3
+    try {
+      ;({ code } = await runCommand(cliArgs, {
+        sim,
+        io: { out: writeLine(process.stdout), err: writeLine(process.stderr) },
+        historyLimit: settings.get().history.limit,
+      }))
+    } catch (err) {
+      process.stderr.write(`エラー: ${err instanceof Error ? err.message : String(err)}\n`)
+    }
+    await Promise.all([flush(process.stdout), flush(process.stderr)])
+    app.exit(code)
+  })
+} else {
+  app.whenReady().then(createWindow)
+}

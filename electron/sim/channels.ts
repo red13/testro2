@@ -35,6 +35,8 @@ export const SCENARIO_CHANNEL = {
   run: 'scenario:run',
   cancel: 'scenario:cancel',
   latestResults: 'scenario:latestResults',
+  history: 'scenario:history',
+  openLog: 'scenario:openLog',
   /** main → renderer：実行中のシナリオの進捗 */
   progress: 'scenario:progress',
 } as const

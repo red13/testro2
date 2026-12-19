@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { DEFAULT_HISTORY_LIMIT, HISTORY_UNLIMITED } from '../shared/model'
 import { nodes, connections, project, saveProject } from '../state/architecture'
 import {
   type ScenarioIssue,
   type ScenarioList,
+  type ScenarioRunResult,
   type StepStatus,
   OUTCOME_LABEL,
   REQUIREMENT_STATUS_LABEL,
@@ -27,8 +29,22 @@ const error = ref('')
 const notice = ref('')
 const newName = ref('')
 const loaded = ref(false)
-/** 右側に出すもの（エディタか実行結果か） */
-const tab = ref<'edit' | 'result'>('edit')
+/** 右側に出すもの（エディタ・実行結果・履歴） */
+const tab = ref<'edit' | 'result' | 'history'>('edit')
+/** 実行履歴（#24。新しい順） */
+const history = ref<ScenarioRunResult[]>([])
+/** Settings の保持件数（#84。0 は無制限） */
+const historyLimit = ref(DEFAULT_HISTORY_LIMIT)
+const loadHistoryLimit = async () => {
+  try {
+    const s = typeof window !== 'undefined' ? window.settings : undefined
+    if (s) historyLimit.value = (await s.get()).settings.history.limit
+  } catch {
+    // 表示用なので、読めなければ既定値のまま
+  }
+}
+/** 履歴から選んで「実行結果」に出している過去の結果（最新を出しているときは null） */
+const viewing = ref<ScenarioRunResult | null>(null)
 
 const api = () => (typeof window !== 'undefined' ? window.scenario : undefined)
 
@@ -37,7 +53,8 @@ const message = (err: unknown) =>
 
 const dirty = computed(() => selected.value !== null && text.value !== savedText.value)
 const current = computed(() => list.value.scenarios.find(s => s.file === selected.value) ?? null)
-const result = computed(() => (selected.value ? scenarioRun.results[selected.value] ?? null : null))
+const latest = computed(() => (selected.value ? scenarioRun.results[selected.value] ?? null : null))
+const result = computed(() => viewing.value ?? latest.value)
 const running = computed(() => scenarioRun.running !== null)
 /** 実行できるか（保存済みで誤りがない） */
 const runnable = computed(() => current.value !== null && current.value.issues.length === 0 && !dirty.value)
@@ -56,6 +73,24 @@ const resultSections = computed(() => {
     .filter(g => g.steps.length > 0)
 })
 
+/** 実時間での所要時間（表示用） */
+const duration = (r: ScenarioRunResult) => (r.finishedAt === undefined ? '' : `${r.finishedAt - r.startedAt}ms`)
+
+/** 選んでいるシナリオの実行履歴を読み直す */
+const loadHistory = () => guard(async () => {
+  history.value = selected.value ? await api()!.history(selected.value) : []
+})
+
+/** 履歴の1件を「実行結果」に出す */
+const showPast = (r: ScenarioRunResult) => {
+  viewing.value = r
+  tab.value = 'result'
+}
+
+const openLog = (r: { resultFile?: string }) => guard(async () => {
+  if (r.resultFile) await api()!.openLog(r.resultFile)
+})
+
 const elapsed = (start?: number, end?: number) => (start === undefined ? '' : `${start}ms${end !== undefined && end !== start ? ` → ${end}ms` : ''}`)
 
 const run = async () => {
@@ -66,7 +101,9 @@ const run = async () => {
     return
   }
   tab.value = 'result'
+  viewing.value = null
   await runScenario(selected.value)
+  await loadHistory()
 }
 
 const guard = async (action: () => Promise<void>) => {
@@ -105,7 +142,10 @@ const open = (file: string) => guard(async () => {
   text.value = savedText.value = loadedFile.text
   issues.value = loadedFile.issues
   notice.value = ''
+  viewing.value = null
+  history.value = []
   tab.value = scenarioRun.results[file] ? 'result' : 'edit'
+  await loadHistory()
 })
 
 const save = () => guard(async () => {
@@ -176,7 +216,10 @@ const onKeydown = (e: KeyboardEvent) => {
   }
 }
 
-onMounted(refresh)
+onMounted(() => {
+  void refresh()
+  void loadHistoryLimit()
+})
 </script>
 
 <template>
@@ -233,6 +276,7 @@ onMounted(refresh)
           <span class="tabs">
             <button type="button" :class="{ active: tab === 'edit' }" @click="tab = 'edit'">編集</button>
             <button type="button" :class="{ active: tab === 'result' }" @click="tab = 'result'">実行結果</button>
+            <button type="button" :class="{ active: tab === 'history' }" @click="tab = 'history'; loadHistory(); loadHistoryLimit()">履歴</button>
           </span>
           <span class="spacer" />
           <button v-if="scenarioRun.running === selected" type="button" class="btn danger" @click="cancelScenario">Cancel</button>
@@ -247,6 +291,10 @@ onMounted(refresh)
         <div v-if="tab === 'result'" class="result">
           <p v-if="!result" class="hint">まだ実行していません。「▶ 実行」で実行します（内部キュー方式の構成で、仮想時間を待たずに進めます）。</p>
           <template v-else>
+            <p v-if="viewing" class="past">
+              {{ new Date(viewing.startedAt).toLocaleString() }} の結果（履歴）を表示しています。
+              <button type="button" class="link" @click="viewing = null">最新の結果を表示</button>
+            </p>
             <div class="summary" :class="result.outcome">
               <span class="badge">{{ OUTCOME_LABEL[result.outcome] }}</span>
               <span>{{ result.name }}</span>
@@ -291,8 +339,38 @@ onMounted(refresh)
             <p class="meta">
               {{ new Date(result.startedAt).toLocaleString() }} に実行
               <span v-if="result.resultFile"><br />結果: {{ result.resultFile }}</span>
-              <span v-if="result.logFile"><br />通信ログ: {{ result.logFile }}</span>
+              <span v-if="result.logFile"><br />通信ログ: {{ result.logFile }}
+                <button v-if="result.resultFile" type="button" class="link" @click="openLog(result)">開く</button>
+              </span>
             </p>
+            <details v-if="result.source" class="source">
+              <summary>実行したときのシナリオ</summary>
+              <pre>{{ result.source }}</pre>
+            </details>
+          </template>
+        </div>
+
+        <div v-if="tab === 'history'" class="result">
+          <p v-if="history.length === 0" class="hint">保存された実行結果はまだありません。</p>
+          <template v-else>
+            <p class="meta">
+              新しい順に {{ history.length }} 件。<template v-if="historyLimit === HISTORY_UNLIMITED">結果は削除せずにすべて残します。</template><template v-else>シナリオごとに直近 {{ historyLimit }} 件を残し、それより古いものは削除します。</template>（件数は Settings で変えられます）名前を変えても、同じシナリオ（id）の結果はここに並びます。
+            </p>
+            <table class="history">
+              <thead>
+                <tr><th>実行日時</th><th>結果</th><th>仮想時間</th><th>所要時間</th><th>名前</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in history" :key="r.resultFile ?? r.startedAt" :class="{ active: viewing?.resultFile === r.resultFile }"
+                    @click="showPast(r)">
+                  <td>{{ new Date(r.startedAt).toLocaleString() }}</td>
+                  <td><span class="outcome" :class="r.outcome">{{ OUTCOME_LABEL[r.outcome] }}</span></td>
+                  <td>{{ r.vt }}ms</td>
+                  <td>{{ duration(r) }}</td>
+                  <td>{{ r.name }}</td>
+                </tr>
+              </tbody>
+            </table>
           </template>
         </div>
 
@@ -607,6 +685,66 @@ code {
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 12px 16px;
+}
+
+.past {
+  font-size: 0.85rem;
+  color: #fbbf24;
+}
+
+.link {
+  background: none;
+  border: none;
+  padding: 0 4px;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+}
+
+.source summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.source pre {
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.8rem;
+  overflow-x: auto;
+  color: var(--text-main);
+}
+
+table.history {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  color: var(--text-main);
+}
+
+table.history th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+table.history td {
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+}
+
+table.history tbody tr {
+  cursor: pointer;
+}
+
+table.history tbody tr:hover,
+table.history tbody tr.active {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .summary {

@@ -13,6 +13,10 @@
 //   then:                           # 結果
 //     - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }
 //     - expect_none: { to: alarm }
+//     - unordered:                  # 順不同グループ（#42）。中の expect がすべて届けば、順番は問わない
+//         - expect: { from: gw, to: ctrl, text: "A" }
+//         - expect: { from: gw, to: alarm, text: "B" }
+//       within: 1s                  # 判定の範囲はグループに書く（任意）
 //
 // ノードはプロジェクト内の名前で指定する。send / expect / expect_none は、外部（external）のノードの側で書く
 // （send の from、expect / expect_none の to は外部のノード）。
@@ -54,10 +58,17 @@ export type MessagePattern = { from?: string; to?: string; data?: DataSpec }
 
 export type SendStep = { op: 'send'; from: string; to: string; data: DataSpec }
 export type ExpectStep = { op: 'expect' | 'expect_none'; from?: string; to: string; data?: DataSpec; within?: Within; until?: MessagePattern }
-export type ScenarioStep = SendStep | ExpectStep
+/** 順不同グループの中の expect（範囲はグループに書くので、within / until は持たない） */
+export type GroupExpect = { from?: string; to: string; data?: DataSpec }
+/**
+ * 順不同グループ（#42）。中の expect がすべて範囲内に届けば成功（届く順番は問わない）。
+ * 1つの受信は、グループの中の1つの expect にしか使わない
+ */
+export type UnorderedStep = { op: 'unordered'; expects: GroupExpect[]; within?: Within; until?: MessagePattern }
+export type ScenarioStep = SendStep | ExpectStep | UnorderedStep
 export type StepOp = ScenarioStep['op']
 
-export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none']
+export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none', 'unordered']
 
 export type Scenario = {
   version: typeof SCENARIO_VERSION
@@ -306,7 +317,77 @@ const readUntil = (ctx: Ctx, v: unknown): MessagePattern | null => {
   }
 }
 
+/** 判定の範囲（within / until）を読む。誤りは記録する */
+const readRange = (ctx: Ctx, body: Record<string, unknown>): { within?: Within; until?: MessagePattern } => {
+  let within: Within | undefined
+  let until: MessagePattern | undefined
+  if (body.within !== undefined && body.until !== undefined) push(ctx, 'within と until は同時に書けません')
+  if (body.within !== undefined) {
+    const w = parseWithin(body.within)
+    if (!w) push(ctx, `within「${String(body.within)}」が読めません（例 500ms / 2s / 3 cycles）`)
+    else within = w
+  }
+  if (body.until !== undefined) until = readUntil(ctx, body.until) ?? undefined
+  return { ...(within ? { within } : {}), ...(until ? { until } : {}) }
+}
+
+/** expect / expect_none / グループの中の expect の、受信の条件（from・to・データ）を読む */
+const readCondition = (ctx: Ctx, body: Record<string, unknown>): GroupExpect | null => {
+  const to = nodeByName(ctx, 'to', body.to)
+  requireExternal(ctx, 'to', to)
+  const from = body.from !== undefined ? nodeByName(ctx, 'from', body.from) : null
+  if (from && to && from.id === to.id) push(ctx, 'from と to が同じノードです')
+  else requireLink(ctx, from, to)
+  const data = readData(ctx, body, true)
+  if (!to) return null
+  return { ...(from ? { from: from.name } : {}), to: to.name, ...(data ? { data } : {}) }
+}
+
+const UNORDERED_KEYS = ['unordered', 'within', 'until'] as const
+
+/**
+ * 順不同グループ（#42）を読む。
+ *   - unordered:
+ *       - expect: { ... }
+ *       - expect: { ... }
+ *     within: 1s        # 任意（until も可）
+ */
+const readUnordered = (ctx: Ctx, raw: Record<string, unknown>): UnorderedStep | null => {
+  ctx.op = 'unordered'
+  const before = ctx.issues.length
+  checkKeys(ctx, raw, UNORDERED_KEYS)
+  const items = raw.unordered
+  if (!Array.isArray(items) || items.length === 0) {
+    push(ctx, 'unordered には expect を1つ以上、- で始まる行で書いてください（例 - expect: { from: gw, to: ctrl, text: "A" }）')
+    return null
+  }
+  const range = readRange(ctx, raw)
+  const expects: GroupExpect[] = []
+  items.forEach((item, i) => {
+    ctx.op = `unordered の ${i + 1} 番目`
+    if (!isObject(item) || Object.keys(item).length !== 1 || !('expect' in item)) {
+      push(ctx, 'unordered の中には expect だけを書けます（send・expect_none・unordered は書けません）')
+      return
+    }
+    const body = item.expect
+    if (!isObject(body)) {
+      push(ctx, 'expect の中身を { ... } の形で書いてください')
+      return
+    }
+    if (body.within !== undefined || body.until !== undefined) {
+      push(ctx, 'unordered の中の expect には within / until を書けません。unordered と同じ高さに書いてください')
+    }
+    checkKeys(ctx, body, [...PATTERN_KEYS, 'within', 'until'])
+    const condition = readCondition(ctx, body)
+    if (condition) expects.push(condition)
+  })
+  ctx.op = 'unordered'
+  if (ctx.issues.length > before) return null
+  return { op: 'unordered', expects, ...range }
+}
+
 const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
+  if (isObject(raw) && 'unordered' in raw) return readUnordered(ctx, raw)
   if (!isObject(raw) || Object.keys(raw).length !== 1) {
     push(ctx, `ステップは ${STEP_OPS.join(' / ')} のどれか1つで書いてください（例 - send: { from: ctrl, to: gw, text: "PING" }）`)
     return null
@@ -339,30 +420,10 @@ const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
 
   // expect / expect_none
   checkKeys(ctx, body, [...PATTERN_KEYS, 'within', 'until'])
-  const to = nodeByName(ctx, 'to', body.to)
-  requireExternal(ctx, 'to', to)
-  const from = body.from !== undefined ? nodeByName(ctx, 'from', body.from) : null
-  if (from && to && from.id === to.id) push(ctx, 'from と to が同じノードです')
-  else requireLink(ctx, from, to)
-  const data = readData(ctx, body, true)
-  let within: Within | undefined
-  let until: MessagePattern | undefined
-  if (body.within !== undefined && body.until !== undefined) push(ctx, 'within と until は同時に書けません')
-  if (body.within !== undefined) {
-    const w = parseWithin(body.within)
-    if (!w) push(ctx, `within「${String(body.within)}」が読めません（例 500ms / 2s / 3 cycles）`)
-    else within = w
-  }
-  if (body.until !== undefined) until = readUntil(ctx, body.until) ?? undefined
-  if (ctx.issues.length > before || !to) return null
-  return {
-    op: op as ExpectStep['op'],
-    ...(from ? { from: from.name } : {}),
-    to: to.name,
-    ...(data ? { data } : {}),
-    ...(within ? { within } : {}),
-    ...(until ? { until } : {}),
-  }
+  const condition = readCondition(ctx, body)
+  const range = readRange(ctx, body)
+  if (ctx.issues.length > before || !condition) return null
+  return { op: op as ExpectStep['op'], ...condition, ...range }
 }
 
 export type ScenarioValidation = { scenario: Scenario | null; issues: ScenarioIssue[] }
@@ -492,6 +553,10 @@ export type ScenarioApi = {
   cancel(): Promise<void>
   /** シナリオのファイル名 → 保存済みの最新の結果（プロジェクトを保存していなければ空） */
   latestResults(): Promise<Record<string, ScenarioRunResult>>
+  /** シナリオの実行履歴（#24）。保存済みの結果を、新しい順に返す（シナリオの id でまとめる） */
+  history(file: string): Promise<ScenarioRunResult[]>
+  /** 結果ファイルに記録された通信ログファイルを開く（#24） */
+  openLog(resultFile: string): Promise<void>
   /** 実行の進捗を購読する。戻り値で購読解除 */
   onProgress(listener: (result: ScenarioRunResult) => void): () => void
 }
@@ -571,12 +636,15 @@ export type ScenarioRunResult = {
   logFile: string | null
   /** この結果を保存したファイル（#38。保存前・保存できなかったときはなし） */
   resultFile?: string
+  /** 実行したときのシナリオの内容（YAML。#24。あとでシナリオを編集しても、当時の内容が分かるように） */
+  source?: string
 }
 
 /** 結果を置くフォルダ（プロジェクトファイルと同じフォルダの下） */
 export const RESULT_DIR_NAME = 'results'
 export const RESULT_FORMAT = 'testro2-scenario-result'
 export const RESULT_FORMAT_VERSION = 1
+
 
 /**
  * 結果ファイル（results/日時_シナリオ名.json）の中身（#38）。
@@ -666,13 +734,22 @@ export const describePattern = (p: MessagePattern): string => {
   return p.data ? `${route} ${describeData(p.data)}` : route
 }
 
-/** ステップの要約（画面・結果ファイル用） */
-export const describeStep = (step: ScenarioStep): string => {
-  const route = step.op === 'send' || step.from ? `${step.from} → ${step.to}` : `→ ${step.to}`
-  const data = step.data ? ` ${describeData(step.data)}` : ''
-  if (step.op === 'send') return `${step.op} ${route}${data}`
-  const range = step.within
+/** 受信の条件の要約（例 gw → ctrl text "PONG"）。from を書かなければ「→ to」 */
+export const describeCondition = (c: GroupExpect): string => {
+  const route = c.from ? `${c.from} → ${c.to}` : `→ ${c.to}`
+  return c.data ? `${route} ${describeData(c.data)}` : route
+}
+
+const describeRange = (step: { within?: Within; until?: MessagePattern }): string =>
+  step.within
     ? ` within ${step.within.value}${step.within.unit === 'ms' ? 'ms' : ' cycles'}`
     : step.until ? ` until ${describePattern(step.until)}` : ''
-  return `${step.op} ${route}${data}${range}`
+
+/** ステップの要約（画面・結果ファイル用） */
+export const describeStep = (step: ScenarioStep): string => {
+  if (step.op === 'send') return `send ${step.from} → ${step.to} ${describeData(step.data)}`
+  if (step.op === 'unordered') {
+    return `unordered [${step.expects.map(e => `expect ${describeCondition(e)}`).join('; ')}]${describeRange(step)}`
+  }
+  return `${step.op} ${describeCondition(step)}${describeRange(step)}`
 }

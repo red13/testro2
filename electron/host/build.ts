@@ -26,9 +26,16 @@ export type BuildOptions = {
 
 const isSharedLibrary = (p: string) => /\.(so|dll)$/i.test(p)
 
-/** デバイスホストのソースとヘッダーを書き出し、そのフォルダを返す */
-export const writeHostSources = (outDir: string): string => {
-  const dir = path.join(outDir, 'src')
+/** ノード ID をファイル名・フォルダ名に使える形にする */
+const safeIdOf = (id: string) => id.replace(/[^A-Za-z0-9_-]/g, '_')
+
+/**
+ * デバイスホストのソースとヘッダーを、ノードごとのフォルダ（<outDir>/src/<ノードID>）に書き出し、そのフォルダを返す。
+ * ノードごとのビルドは並行に動くので、共有のファイルに書くと、ほかのノードの gcc が読んでいる最中に
+ * ファイルを書き直して壊してしまう（#89）。ノードごとに分けて、同じファイルを同時に扱わないようにする
+ */
+export const writeHostSources = (outDir: string, id: string): string => {
+  const dir = path.join(outDir, 'src', safeIdOf(id))
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'testro2_host.c'), hostSource)
   fs.writeFileSync(path.join(dir, 'testro2.h'), headerSource)
@@ -73,9 +80,8 @@ export const buildDeviceHost = async (options: BuildOptions): Promise<string> =>
     throw new Error(`gcc が見つかりません: ${gcc}。Settings で MSYS2（UCRT64）の gcc の場所を設定してください`)
   }
 
-  const srcDir = writeHostSources(outDir)
-  const safeId = id.replace(/[^A-Za-z0-9_-]/g, '_')
-  const exe = path.join(outDir, `host-${safeId}${process.platform === 'win32' ? '.exe' : ''}`)
+  const srcDir = writeHostSources(outDir, id)
+  const exe = path.join(outDir, `host-${safeIdOf(id)}${process.platform === 'win32' ? '.exe' : ''}`)
   const libDir = path.dirname(path.resolve(libraryPath))
 
   const args = (withInit: boolean) => [

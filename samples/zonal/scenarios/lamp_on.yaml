@@ -1,0 +1,12 @@
+version: 1
+id: 3f0b6c1e-6a52-4d0e-9a51-7c2f0a8e1001
+name: スイッチでランプを点灯すると、ランプに点灯の指示が届く
+req: [REQ-LAMP-001]
+# 1つのゾーン（ZoneFront）の中で完結する流れ
+when:
+  - send:   { from: Switch, to: ZoneFront, text: "lamp=on" }
+then:
+  # expect_none は expect より前に書く（expect の後に書くと、期待した受信より先に届いた受信を見逃す。#90）
+  # ほかのゾーンには何も起きない
+  - expect_none: { to: DoorLock }
+  - expect: { from: ZoneFront, to: Lamp, text: "on" }
