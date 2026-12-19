@@ -87,6 +87,8 @@ export type BuildOptions = {
   nodeName: string
   /** ユーザーのライブラリ（.a / .dll） */
   libraryPath: string
+  /** カバレッジを取る（#70）。gcov の実行時ライブラリ（-lgcov）をリンクする */
+  coverage?: boolean
 }
 
 const isSharedLibrary = (p: string) => /\.(so|dll)$/i.test(p)
@@ -132,7 +134,7 @@ export const gccBinDir = (gcc: string): string[] => (path.isAbsolute(gcc) ? [pat
  * 失敗したら、原因が分かるメッセージのエラーを投げる
  */
 export const buildDeviceHost = async (options: BuildOptions): Promise<string> => {
-  const { gcc, outDir, fileStem, nodeName, libraryPath } = options
+  const { gcc, outDir, fileStem, nodeName, libraryPath, coverage } = options
   const label = `「${nodeName}」のライブラリ`
 
   if (!libraryPath || !fs.existsSync(libraryPath)) {
@@ -155,6 +157,9 @@ export const buildDeviceHost = async (options: BuildOptions): Promise<string> =>
     path.join(srcDir, 'testro2_host.c'),
     path.resolve(libraryPath),
     `-I${srcDir}`,
+    // カバレッジ（#70）：ホストのソースは計測せず、ユーザーの計測コード（--coverage でビルドした .a）が使う実行時ライブラリだけを足す。
+    // --coverage なしのライブラリでは、使われないので何も変わらない
+    ...(coverage ? ['-lgcov'] : []),
     // Windows 以外では、実行時に共有ライブラリを見つけられるよう場所を埋め込む（Windows は起動時の PATH で探す）
     ...(isSharedLibrary(libraryPath) && process.platform !== 'win32' ? [`-Wl,-rpath,${libDir}`] : []),
   ]

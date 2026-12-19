@@ -18,6 +18,7 @@ export const createSettingsStore = (filePath: string) => {
         },
         library: {
           gccPath: typeof saved?.library?.gccPath === 'string' ? saved.library.gccPath : DEFAULT_SETTINGS.library.gccPath,
+          coverage: typeof saved?.library?.coverage === 'boolean' ? saved.library.coverage : DEFAULT_SETTINGS.library.coverage,
         },
         history: {
           limit: isValidHistoryLimit(saved?.history?.limit) ? saved.history.limit : DEFAULT_SETTINGS.history.limit,
@@ -50,6 +51,7 @@ export const createSettingsStore = (filePath: string) => {
         },
         library: {
           gccPath: typeof library.gccPath === 'string' ? library.gccPath.trim() : current.library.gccPath,
+          coverage: typeof library.coverage === 'boolean' ? library.coverage : current.library.coverage,
         },
         history: {
           limit: history.limit ?? current.history.limit,

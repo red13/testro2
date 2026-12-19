@@ -238,6 +238,11 @@ export type AppSettings = {
   library: {
     /** ライブラリのリンクに使う gcc（MSYS2 UCRT64）の場所。空文字なら既定 */
     gccPath: string
+    /**
+     * カバレッジを取る（#70）。デバイスホストのリンクに gcov の実行時ライブラリ（-lgcov）を足し、
+     * Stop のときにホストを1つずつ正常終了させる（.gcda を、ライブラリをビルドしたフォルダに書き出させる）
+     */
+    coverage: boolean
   }
   history: {
     /**
@@ -268,7 +273,7 @@ export const reducesHistory = (current: number, next: number): boolean =>
 
 export const DEFAULT_SETTINGS: AppSettings = {
   log: { enabled: true, dir: '' },
-  library: { gccPath: '' },
+  library: { gccPath: '', coverage: false },
   history: { limit: DEFAULT_HISTORY_LIMIT },
 }
 
