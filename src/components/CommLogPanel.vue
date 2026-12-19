@@ -55,6 +55,7 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
   linkState: 'LINK',
   error: 'ERR',
   output: 'OUT',
+  host: 'HOST',
 }
 </script>
 
@@ -217,4 +218,5 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
 /* ライブラリ（ユーザーのコード）の出力 */
 .kind-output .col-kind { color: #facc15; }
 .kind-output .message { white-space: pre; }
+.kind-host .col-kind { color: #c084fc; }
 </style>

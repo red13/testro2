@@ -11,8 +11,11 @@ import {
   REQUIREMENT_STATUS_LABEL,
   SECTION_LABEL,
   formatBytes,
+  errorsOf,
   formatIssue,
+  isWarning,
   summarizeRequirements,
+  warningsOf,
 } from '../shared/scenario'
 import { scenarioRun, runScenario, cancelScenario, loadLatestResults } from '../state/scenarioRun'
 
@@ -56,8 +59,11 @@ const current = computed(() => list.value.scenarios.find(s => s.file === selecte
 const latest = computed(() => (selected.value ? scenarioRun.results[selected.value] ?? null : null))
 const result = computed(() => viewing.value ?? latest.value)
 const running = computed(() => scenarioRun.running !== null)
-/** 実行できるか（保存済みで誤りがない） */
-const runnable = computed(() => current.value !== null && current.value.issues.length === 0 && !dirty.value)
+/** 編集中のシナリオの誤り（直すまで実行できない）と注意（#92。実行はできる） */
+const errors = computed(() => errorsOf(issues.value))
+const warnings = computed(() => warningsOf(issues.value))
+/** 実行できるか（保存済みで誤りがない。注意はあってもよい） */
+const runnable = computed(() => current.value !== null && errorsOf(current.value.issues).length === 0 && !dirty.value)
 
 /** 要求 ID ごとの結果（#40）。各シナリオの最新の結果から集計する */
 const requirements = computed(() => summarizeRequirements(list.value.scenarios, scenarioRun.results))
@@ -153,7 +159,8 @@ const save = () => guard(async () => {
   const content = text.value
   issues.value = await api()!.save(selected.value, content)
   savedText.value = content
-  notice.value = issues.value.length > 0 ? '保存しました（誤りがあります）' : '保存しました'
+  notice.value = errors.value.length > 0 ? '保存しました（誤りがあります）'
+    : warnings.value.length > 0 ? '保存しました（注意があります）' : '保存しました'
   await refresh()
 })
 
@@ -244,13 +251,14 @@ onMounted(() => {
         </form>
         <p v-if="list.scenarios.length === 0" class="hint">シナリオはまだありません</p>
         <button v-for="s in list.scenarios" :key="s.file" type="button" class="item"
-                :class="{ active: s.file === selected, invalid: s.issues.length > 0 }"
+                :class="{ active: s.file === selected, invalid: errorsOf(s.issues).length > 0 }"
                 @click="open(s.file)">
           <span class="name">{{ s.name ?? '（名前なし）' }}</span>
           <span class="meta">
             <span>{{ s.file }}</span>
-            <span v-if="s.issues.length > 0" class="bad">誤り {{ s.issues.length }} 件</span>
+            <span v-if="errorsOf(s.issues).length > 0" class="bad">誤り {{ errorsOf(s.issues).length }} 件</span>
             <span v-else>{{ s.steps }} ステップ</span>
+            <span v-if="warningsOf(s.issues).length > 0" class="warn">注意 {{ warningsOf(s.issues).length }} 件</span>
             <span v-for="r in s.req" :key="r" class="req">{{ r }}</span>
             <span v-if="scenarioRun.results[s.file]" class="outcome" :class="scenarioRun.results[s.file].outcome">
               {{ OUTCOME_LABEL[scenarioRun.results[s.file].outcome] }}
@@ -280,8 +288,8 @@ onMounted(() => {
           </span>
           <span class="spacer" />
           <button v-if="scenarioRun.running === selected" type="button" class="btn danger" @click="cancelScenario">Cancel</button>
-          <button v-else type="button" class="btn run" :disabled="running || (!runnable && !dirty) || issues.length > 0"
-                  :title="issues.length > 0 ? '誤りを直すと実行できます' : ''" @click="run">
+          <button v-else type="button" class="btn run" :disabled="running || (!runnable && !dirty) || errors.length > 0"
+                  :title="errors.length > 0 ? '誤りを直すと実行できます' : ''" @click="run">
             {{ dirty ? '保存して実行' : '▶ 実行' }}
           </button>
           <button type="button" class="btn primary" :disabled="!dirty" title="Ctrl+S" @click="save">保存</button>
@@ -375,10 +383,12 @@ onMounted(() => {
         </div>
 
         <textarea v-if="tab === 'edit'" v-model="text" spellcheck="false" wrap="off" @keydown="onKeydown" />
-        <div v-if="tab === 'edit'" class="issues" :class="{ ok: issues.length === 0 }">
-          <p v-if="issues.length === 0">誤りはありません<span v-if="current && !dirty">（{{ current.steps }} ステップ）</span></p>
-          <ul v-else>
-            <li v-for="(issue, i) in issues" :key="i">{{ formatIssue(issue) }}</li>
+        <div v-if="tab === 'edit'" class="issues" :class="{ ok: issues.length === 0, warn: errors.length === 0 && warnings.length > 0 }">
+          <p v-if="errors.length === 0">誤りはありません<span v-if="current && !dirty">（{{ current.steps }} ステップ）</span></p>
+          <ul v-if="issues.length > 0">
+            <li v-for="(issue, i) in issues" :key="i" :class="{ warning: isWarning(issue) }">
+              <span class="level">{{ isWarning(issue) ? '注意' : '誤り' }}</span>{{ formatIssue(issue) }}
+            </li>
           </ul>
         </div>
       </section>
@@ -494,6 +504,10 @@ h2 {
   color: #f59e0b;
 }
 
+.warn {
+  color: #7dd3fc;
+}
+
 .req {
   border: 1px solid var(--border-color);
   border-radius: 999px;
@@ -566,6 +580,21 @@ textarea:focus {
   border-color: rgba(34, 197, 94, 0.4);
   background: rgba(34, 197, 94, 0.06);
   color: #4ade80;
+}
+
+.issues.warn {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.06);
+  color: #4ade80;
+}
+
+.issues li.warning {
+  color: #7dd3fc;
+}
+
+.issues .level {
+  font-weight: 600;
+  margin-right: 6px;
 }
 
 .issues ul {

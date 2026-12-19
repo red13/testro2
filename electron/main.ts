@@ -3,15 +3,16 @@ import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
-import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
+import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALYTICS_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
-import { defaultGccPath } from './host/build'
-import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
-import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult } from './project/results'
+import { defaultGccPath, hostBuildDir } from './host/build'
+import { errorsOf, formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
+import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult, readAll } from './project/results'
+import { buildAnalytics, dayOf, formatAnalyticsMarkdown, type AnalyticsReport } from '../src/shared/analytics'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
-import { cliArgsOf, runCommand } from './cli/run'
+import { cliArgsOf, parseRunArgs, runCommand } from './cli/run'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -228,7 +229,7 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
   const runConfig = resolveLibraryPaths(architecture, project.snapshot().filePath)
   if (!scenario) {
-    throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
+    throw new Error(`シナリオに誤りがあるため実行できません: ${errorsOf(issues).map(formatIssue).join(' / ')}`)
   }
   // 実行中は構成を変えられないようにする（手動のシミュレーションと同じ）
   project.setLocked(true)
@@ -258,6 +259,29 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   }
   return result
 })
+// ---- Analytics & Reports（#97）：results/ の結果をすべて読み、分析する ----
+const analyze = (): AnalyticsReport => {
+  const projectFile = project.snapshot().filePath
+  if (!projectFile) return buildAnalytics(null, [], [])
+  const scenarios = listScenarios(scenarioDir(projectFile), project.getArchitecture())
+  return buildAnalytics(projectFile, scenarios, readAll(resultsDir(projectFile)))
+}
+ipcMain.handle(ANALYTICS_CHANNEL.get, () => analyze())
+ipcMain.handle(ANALYTICS_CHANNEL.exportMarkdown, async (event) => {
+  const report = analyze()
+  if (!report.projectFile) throw new Error('レポートを作るには、先にプロジェクトを保存してください')
+  const win = BrowserWindow.fromWebContents(event.sender)
+  const options = {
+    title: 'レポートを保存',
+    defaultPath: path.join(path.dirname(report.projectFile), `testro2-report-${dayOf(report.generatedAt)}.md`),
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  }
+  const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return null
+  fs.writeFileSync(result.filePath, formatAnalyticsMarkdown(report))
+  return result.filePath
+})
+
 ipcMain.handle(SCENARIO_CHANNEL.latestResults, () => {
   const file = project.snapshot().filePath
   return file ? latestResults(resultsDir(file)) : {}
@@ -334,13 +358,24 @@ ipcMain.handle(SETTINGS_CHANNEL.openLogDir, async () => {
   if (error) throw new Error(error)
 })
 
+/** コマンドラインから実行するときのプロジェクトファイル（画面では null。プロジェクトは ProjectStore が持つ） */
+let cliProjectFile: string | null = null
+
 const sim = createSimHandlers(event => {
   if (win && !win.isDestroyed()) win.webContents.send(SIM_CHANNEL.event, event)
 }, {
   // 通信ログは設定が ON のときだけファイルに出力する
   logDir: () => (settings.get().log.enabled ? logDir() : null),
-  // ライブラリはデバイスホストとリンクし、実行ファイルをアプリのデータフォルダに置く
-  library: () => ({ gcc: gccPath(), buildDir: path.join(app.getPath('userData'), 'host-build') }),
+  // ライブラリはデバイスホストとリンクし、実行ファイルをプロジェクトの隣の .testro2/host に置く（#67）。
+  // プロジェクトを保存していなければ、アプリのデータフォルダに置く
+  library: () => ({
+    gcc: gccPath(),
+    buildDir: hostBuildDir(cliProjectFile ?? project.snapshot().filePath, path.join(app.getPath('userData'), 'host-build')),
+    // 「起動時にデバッガを待つ」（#69）は画面からの実行だけ。コマンドラインからの実行では待たない
+    allowWaitDebugger: cliProjectFile === null,
+    // カバレッジ（#70）。画面からの実行・コマンドラインからの実行とも Settings の値を使う
+    coverage: settings.get().library.coverage,
+  }),
 })
 
 // ---- デバイス間通信シミュレーション ----
@@ -379,6 +414,11 @@ const writeLine = (stream: NodeJS.WriteStream) => (line: string) => {
 const flush = (stream: NodeJS.WriteStream) => new Promise<void>(resolve => stream.write('', () => resolve()))
 
 if (cliArgs) {
+  try {
+    cliProjectFile = path.resolve(parseRunArgs(cliArgs).project)
+  } catch {
+    // 引数の誤りは runCommand が報告する
+  }
   app.whenReady().then(async () => {
     let code = 3
     try {

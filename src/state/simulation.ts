@@ -18,6 +18,8 @@ const state = reactive({
   linkErrors: {} as Record<string, string>,
   /** 開始・停止の失敗など、画面に出すエラー */
   error: '',
+  /** ノードID → デバイスホストのプロセス ID と実行ファイル（#68。シミュレーション・シナリオの実行中だけ） */
+  hosts: {} as Record<string, { pid: number; exe: string; waiting: boolean }>,
 })
 
 /** シミュレーションの状態（読み取り専用） */
@@ -31,7 +33,13 @@ let unsubscribe: (() => void) | null = null
 
 const api = () => (typeof window !== 'undefined' ? window.sim : undefined)
 
+/** デバイスホストの表示を消す（シミュレーション・シナリオの開始時） */
+export const clearHosts = () => {
+  state.hosts = {}
+}
+
 const handleEvent = (e: SimEvent) => {
+  if (e.type === 'host') state.hosts[e.nodeId] = { pid: e.pid, exe: e.exe, waiting: e.waiting === true }
   if (e.type === 'linkState') {
     state.links[e.connectionId] = e.state
     if (e.error) state.linkErrors[e.connectionId] = e.error
@@ -73,6 +81,7 @@ export const startSimulation = async () => {
   state.ports = {}
   state.links = {}
   state.linkErrors = {}
+  state.hosts = {}
   try {
     // 画面で直前に行った変更が main に届いてから開始する
     await whenSynced()
@@ -99,6 +108,7 @@ export const stopSimulation = async () => {
     state.error = `停止中にエラーが発生しました: ${message(err)}`
   } finally {
     state.ports = {}
+    state.hosts = {}
     state.logFile = null
     state.mode = null
     state.links = {}

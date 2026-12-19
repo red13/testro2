@@ -24,6 +24,9 @@
  * やり取りには元の標準出力を複製したものを使う。
  *
  * ライブラリに testro2_init があるときは、testro2 が -DTESTRO2_HAS_INIT を付けてビルドする。
+ *
+ * 環境変数 TESTRO2_WAIT_DEBUGGER=1 のときは、起動直後（READY を返す前）に、デバッガがアタッチされるまで待つ（#69）。
+ * testro2_init など、起動直後に呼ばれる処理にもブレークポイントを置けるようにするため。
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* fileno / fdopen / dup を使うため */
@@ -35,6 +38,8 @@
 #include "testro2.h"
 
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h> /* IsDebuggerPresent / Sleep */
 #include <fcntl.h>
 #include <io.h>
 #define dup _dup
@@ -42,6 +47,7 @@
 #define fdopen _fdopen
 #define fileno _fileno
 #else
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -178,6 +184,43 @@ TESTRO2_EXPORT uint64_t testro2_now(void) {
   return current_time;
 }
 
+/* ---- デバッガを待つ（#69） ---- */
+
+/* デバッガがアタッチされているか */
+static int debugger_attached(void) {
+#ifdef _WIN32
+  return IsDebuggerPresent();
+#else
+  /* Linux など：/proc/self/status の TracerPid が 0 でなければアタッチされている */
+  FILE *f = fopen("/proc/self/status", "r");
+  if (!f) return 0;
+  char line[256];
+  int attached = 0;
+  while (fgets(line, sizeof line, f)) {
+    if (strncmp(line, "TracerPid:", 10) == 0) {
+      attached = atoi(line + 10) != 0;
+      break;
+    }
+  }
+  fclose(f);
+  return attached;
+#endif
+}
+
+/* TESTRO2_WAIT_DEBUGGER=1 なら、デバッガがアタッチされるまで 100ms ごとに確かめて待つ */
+static void wait_debugger(void) {
+  const char *v = getenv("TESTRO2_WAIT_DEBUGGER");
+  if (!v || strcmp(v, "1") != 0) return;
+  while (!debugger_attached()) {
+#ifdef _WIN32
+    Sleep(100);
+#else
+    struct timespec ts = {0, 100 * 1000 * 1000};
+    nanosleep(&ts, NULL);
+#endif
+  }
+}
+
 /* ---- メインループ ---- */
 
 int main(void) {
@@ -196,6 +239,9 @@ int main(void) {
 
   unsigned char *resp = malloc(TESTRO2_RESP_CAP);
   if (!resp) fail("メモリを確保できませんでした");
+
+  /* デバッガを待つ設定なら、ここで待つ。アタッチしたら、ブレークポイントを置いて continue する */
+  wait_debugger();
 
   unsigned char ready[4];
   put_u32(ready, PROTOCOL_VERSION);

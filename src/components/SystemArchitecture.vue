@@ -375,7 +375,11 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+          </span>
+          <!-- デバイスホストのプロセス ID（#68。gdb -p でアタッチするため）。実行中だけ -->
+          <span v-if="locked && simulation.hosts[node.id]" class="node-pid" :title="simulation.hosts[node.id].exe">
+            PID {{ simulation.hosts[node.id].pid }}<template v-if="simulation.hosts[node.id].waiting"> · アタッチ待ち</template>
           </span>
         </div>
       </div>
@@ -699,6 +703,12 @@ line.link-line:hover {
 .node-kind {
   font-size: 0.75rem;
   color: var(--text-muted);
+}
+
+.node-pid {
+  font-size: 0.7rem;
+  color: #c084fc;
+  font-family: ui-monospace, monospace;
 }
 
 .node-indicator {

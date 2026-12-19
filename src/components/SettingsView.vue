@@ -163,6 +163,18 @@ const openDir = async () => {
         <button type="button" class="btn" @click="chooseGcc">変更…</button>
         <button type="button" class="btn" :disabled="isDefaultGcc" @click="save({ library: { gccPath: '' } })">既定に戻す</button>
       </div>
+
+      <label class="row toggle">
+        <input type="checkbox"
+               :checked="settings.library.coverage"
+               @change="save({ library: { coverage: ($event.target as HTMLInputElement).checked } })" />
+        <span>カバレッジを取る（gcov / lcov）</span>
+      </label>
+      <p class="hint">
+        オンのときは、デバイスホストのリンクに gcov の実行時ライブラリを足し、Stop のときにデバイスホストを1つずつ正常終了させます。
+        ライブラリを --coverage 付きでビルドしておくと、ライブラリをビルドしたフォルダに .gcda が書き出され、lcov で集計できます（実行のたびに足し合わされます）。
+        変更は次の Start から反映されます（コマンドラインからの実行も同じ設定を使います）。
+      </p>
     </section>
 
     <section v-if="settings" class="section">

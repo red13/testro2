@@ -48,7 +48,14 @@ export type DeviceHostOptions = {
   /** 子プロセスの環境変数（PATH に DLL の場所を足すなど） */
   env?: NodeJS.ProcessEnv
   cwd?: string
+  /** 起動を待つ時間の上限（ms）。null は上限なし。既定 START_TIMEOUT_MS（デバッガを待つときは長くする。#69・#104） */
+  startTimeoutMs?: number | null
+  /** プロセスを起動した直後（READY を待つ前）に、プロセス ID を知らせる（#69。アタッチ先を先に示すため） */
+  onSpawn?: (pid: number) => void
 }
+
+/** デバイスホストに、起動直後にデバッガを待たせる環境変数（#69。testro2_host.c を参照） */
+export const WAIT_DEBUGGER_ENV = 'TESTRO2_WAIT_DEBUGGER'
 
 type Pending = {
   actions: HostAction[]
@@ -116,12 +123,16 @@ export class DeviceHost extends EventEmitter<HostEvents> {
   static async start(exePath: string, options: DeviceHostOptions = {}): Promise<DeviceHost> {
     const child = spawn(exePath, [], { env: options.env, cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     const host = new DeviceHost(child)
+    if (child.pid !== undefined) options.onSpawn?.(child.pid)
+    const limit = options.startTimeoutMs === undefined ? START_TIMEOUT_MS : options.startTimeoutMs
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
         host.ready,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('ライブラリのプロセスが起動しませんでした（応答がありません）')), START_TIMEOUT_MS)
+          if (limit !== null) {
+            timer = setTimeout(() => reject(new Error('ライブラリのプロセスが起動しませんでした（応答がありません）')), limit)
+          }
         }),
       ])
     } catch (err) {
@@ -135,6 +146,11 @@ export class DeviceHost extends EventEmitter<HostEvents> {
 
   get running(): boolean {
     return !this.exited
+  }
+
+  /** プロセス ID（gdb -p でアタッチするため。#68） */
+  get pid(): number {
+    return this.child.pid ?? 0
   }
 
   /** 開始時に testro2_init（ある場合）を呼ぶ */
@@ -158,16 +174,24 @@ export class DeviceHost extends EventEmitter<HostEvents> {
     return this.call(MSG_TIMER, Buffer.concat([timeBytes(now), body]))
   }
 
-  /** 正常終了させる（gcov のカバレッジを出力させるため）。終わらなければ強制終了する */
-  async quit(): Promise<void> {
-    if (this.exited) return
+  /**
+   * 正常終了させる（gcov のカバレッジを出力させるため）。timeoutMs 待っても終わらなければ強制終了する。
+   * 自分で終了したら true、強制終了したら false を返す（すでに終了していたら true）
+   */
+  async quit(timeoutMs = QUIT_TIMEOUT_MS): Promise<boolean> {
+    if (this.exited) return true
     this.quitting = true
     const exited = new Promise<void>(resolve => this.once('exit', () => resolve()))
     this.write(MSG_QUIT, Buffer.alloc(0))
     this.child.stdin.end()
-    const timer = setTimeout(() => this.kill(), QUIT_TIMEOUT_MS)
+    let forced = false
+    const timer = setTimeout(() => {
+      forced = true
+      this.kill()
+    }, timeoutMs)
     await exited
     clearTimeout(timer)
+    return !forced
   }
 
   /** 強制終了する */

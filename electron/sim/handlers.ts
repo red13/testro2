@@ -125,7 +125,9 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
         try {
           // ライブラリを紐付けたノードは、デバイスホストをビルドして起動する（Start のたび）
           libraries = await startLibraryNodes(config, libraryOptions(), (nodeId, text) =>
-            emit({ type: 'output', at: now(), vt: runner.now, nodeId, text }))
+            emit({ type: 'output', at: now(), vt: runner.now, nodeId, text }), (nodeId, pid, exe, waiting) =>
+            emit({ type: 'host', at: now(), vt: 0, nodeId, pid, exe, ...(waiting ? { waiting } : {}) }), (nodeId, message) =>
+            emit({ type: 'error', at: now(), vt: runner.now, nodeId, message }))
         } catch (err) {
           log?.error(`開始できませんでした: ${(err as Error).message}`)
           closeLog()
@@ -179,7 +181,9 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       try {
         try {
           nodes = await startLibraryNodes(config, libraryOptions(), (nodeId, text) =>
-            emit({ type: 'output', at: now(), vt: engine?.now ?? 0, nodeId, text }))
+            emit({ type: 'output', at: now(), vt: engine?.now ?? 0, nodeId, text }), (nodeId, pid, exe, waiting) =>
+            emit({ type: 'host', at: now(), vt: 0, nodeId, pid, exe, ...(waiting ? { waiting } : {}) }), (nodeId, message) =>
+            emit({ type: 'error', at: now(), vt: engine?.now ?? 0, nodeId, message }))
         } catch (err) {
           const message = `開始できませんでした: ${(err as Error).message}`
           runLog?.error(message)

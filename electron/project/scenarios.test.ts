@@ -37,8 +37,8 @@ given:
 when:
   - send:   { from: ctrl, to: gw, json: { cmd: "start" } }
 then:
-  - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }
   - expect_none: { to: alarm }
+  - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }
 `
 
 let dir: string
@@ -51,7 +51,7 @@ describe('parseScenarioText', () => {
   it('issue の例の YAML を誤りなく読める', () => {
     const { scenario, issues } = parseScenarioText(EXAMPLE, arch())
     expect(issues).toEqual([])
-    expect(scenario?.then[0]).toMatchObject({ op: 'expect', within: { value: 500, unit: 'ms' } })
+    expect(scenario?.then[1]).toMatchObject({ op: 'expect', within: { value: 500, unit: 'ms' } })
   })
 
   it('YAML の書き方の誤りは行番号つきで報告する', () => {
@@ -66,7 +66,7 @@ describe('parseScenarioText', () => {
 
   it('存在しないノード名は区切りとステップの番号つきで報告する', () => {
     const { issues } = parseScenarioText(EXAMPLE.replace('{ to: alarm }', '{ to: siren }'), arch())
-    expect(issues.map(formatIssue)).toEqual(['then の 2 番目（expect_none）: to: ノード「siren」がプロジェクトにありません'])
+    expect(issues.map(formatIssue)).toEqual(['then の 1 番目（expect_none）: to: ノード「siren」がプロジェクトにありません'])
   })
 
   it('空のファイルは誤り', () => {
@@ -116,11 +116,22 @@ describe('シナリオファイル', () => {
     expect(list[1].issues[0].message).toMatch(/YAML/)
   })
 
+  it('expect の後の expect_none は注意（#92）として出る。ステップは数え、誤りにはしない', () => {
+    const later = EXAMPLE.replace(
+      '  - expect_none: { to: alarm }\n  - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }\n',
+      '  - expect:      { from: gw, to: ctrl, json: { status: "running" }, within: 500ms }\n  - expect_none: { to: alarm }\n')
+    expect(later).not.toBe(EXAMPLE)
+    saveScenario(dir, 'later.yaml', later)
+    const [s] = listScenarios(dir, arch())
+    expect(s.steps).toBe(5)
+    expect(s.issues).toMatchObject([{ section: 'then', index: 1, op: 'expect_none', level: 'warning' }])
+  })
+
   it('構成が変わると検証の結果も変わる（ノード名の変更）', () => {
     saveScenario(dir, 'a.yaml', EXAMPLE)
     const renamed = arch()
     renamed.nodes[2].name = 'siren'
-    expect(listScenarios(dir, renamed)[0].issues.map(formatIssue)).toEqual(['then の 2 番目（expect_none）: to: ノード「alarm」がプロジェクトにありません'])
+    expect(listScenarios(dir, renamed)[0].issues.map(formatIssue)).toEqual(['then の 1 番目（expect_none）: to: ノード「alarm」がプロジェクトにありません'])
   })
 
   it('id が同じシナリオ（ファイルのコピーなど）は、一覧で知らせる', () => {

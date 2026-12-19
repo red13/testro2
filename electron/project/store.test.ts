@@ -138,6 +138,18 @@ describe('ライブラリの紐付け', () => {
       .toMatch(/library.path がありません/)
   })
 
+  it('「起動時にデバッガを待つ」（#69）を保存・読み込みできる。false は書かない。真偽値でなければエラー', () => {
+    const lib = (library: unknown) => ({ nodes: [{ ...node('a', 'A'), device: { kind: 'ECU', host: '127.0.0.1', port: 0, library } }], connections: [] })
+    const on = validateArchitecture(lib({ path: 'lib/a.a', waitDebugger: true }))
+    expect(on.ok && parseProjectFile(serializeProject(on.architecture)).nodes[0].device.library).toEqual({ path: 'lib/a.a', waitDebugger: true })
+    const off = validateArchitecture(lib({ path: 'lib/a.a', waitDebugger: false }))
+    expect(off.ok && off.architecture.nodes[0].device.library).toEqual({ path: 'lib/a.a' })
+    expect(firstError(lib({ path: 'lib/a.a', waitDebugger: 'yes' }))).toMatch(/waitDebugger は true か false/)
+    // 相対パスを解決しても、設定は残る
+    const resolved = resolveLibraryPaths((on as { architecture: Architecture }).architecture, path.join(os.tmpdir(), 'p.testro.json'))
+    expect(resolved.nodes[0].device.library).toEqual({ path: path.join(os.tmpdir(), 'lib', 'a.a'), waitDebugger: true })
+  })
+
   it('ライブラリを指定していないノードには library が付かない', () => {
     const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
     expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)
