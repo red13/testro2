@@ -48,7 +48,14 @@ export type DeviceHostOptions = {
   /** 子プロセスの環境変数（PATH に DLL の場所を足すなど） */
   env?: NodeJS.ProcessEnv
   cwd?: string
+  /** 起動を待つ時間の上限（ms）。null は上限なし（デバッガのアタッチを待つとき。#69）。既定 START_TIMEOUT_MS */
+  startTimeoutMs?: number | null
+  /** プロセスを起動した直後（READY を待つ前）に、プロセス ID を知らせる（#69。アタッチ先を先に示すため） */
+  onSpawn?: (pid: number) => void
 }
+
+/** デバイスホストに、起動直後にデバッガを待たせる環境変数（#69。testro2_host.c を参照） */
+export const WAIT_DEBUGGER_ENV = 'TESTRO2_WAIT_DEBUGGER'
 
 type Pending = {
   actions: HostAction[]
@@ -116,12 +123,16 @@ export class DeviceHost extends EventEmitter<HostEvents> {
   static async start(exePath: string, options: DeviceHostOptions = {}): Promise<DeviceHost> {
     const child = spawn(exePath, [], { env: options.env, cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     const host = new DeviceHost(child)
+    if (child.pid !== undefined) options.onSpawn?.(child.pid)
+    const limit = options.startTimeoutMs === undefined ? START_TIMEOUT_MS : options.startTimeoutMs
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
         host.ready,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('ライブラリのプロセスが起動しませんでした（応答がありません）')), START_TIMEOUT_MS)
+          if (limit !== null) {
+            timer = setTimeout(() => reject(new Error('ライブラリのプロセスが起動しませんでした（応答がありません）')), limit)
+          }
         }),
       ])
     } catch (err) {

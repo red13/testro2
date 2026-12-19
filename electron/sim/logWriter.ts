@@ -91,7 +91,7 @@ export class LogWriter {
         this.line({ ...time, type: 'output', node: this.name(e.nodeId), text: e.text })
         break
       case 'host':
-        this.line({ ...time, type: 'host', node: this.name(e.nodeId), pid: e.pid, exe: e.exe })
+        this.line({ ...time, type: 'host', node: this.name(e.nodeId), pid: e.pid, exe: e.exe, ...(e.waiting ? { waiting: true } : {}) })
         break
     }
   }

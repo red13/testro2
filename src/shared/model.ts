@@ -21,7 +21,16 @@ export type DeviceInfo = {
 export type LibraryRef = {
   /** ライブラリのファイルのパス */
   path: string
+  /**
+   * 起動時にデバッガを待つ（#69）。デバイスホストは起動直後、デバッガ（gdb）がアタッチされるまで待ってから
+   * testro2_init などを呼ぶ。画面からの実行だけ。コマンドラインからの実行では待たない
+   */
+  waitDebugger?: boolean
 }
+
+/** ライブラリの指定を複製する（waitDebugger は true のときだけ持つ） */
+export const copyLibraryRef = (lib: LibraryRef): LibraryRef =>
+  ({ path: lib.path, ...(lib.waitDebugger ? { waitDebugger: true } : {}) })
 
 /** 仮想デバイスを表すノード */
 /**
@@ -96,7 +105,7 @@ export const createDeviceNode = (
     kind: params.device?.kind ?? 'Device',
     host: params.device?.host ?? DEFAULT_HOST,
     port: params.device?.port ?? 0,
-    ...(params.device?.library ? { library: { path: params.device.library.path } } : {}),
+    ...(params.device?.library ? { library: copyLibraryRef(params.device.library) } : {}),
   },
 })
 
@@ -184,8 +193,11 @@ export type SimEvent = (
   | { type: 'error'; at: number; nodeId?: string; message: string }
   /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
   | { type: 'output'; at: number; nodeId: string; text: string }
-  /** ライブラリを動かすデバイスホストを起動した（#68。gdb -p <pid> でアタッチするため） */
-  | { type: 'host'; at: number; nodeId: string; pid: number; exe: string }
+  /**
+   * ライブラリを動かすデバイスホストを起動した（#68。gdb -p <pid> でアタッチするため）。
+   * waiting はデバッガのアタッチを待っている（#69）。アタッチされて動き始めたら、waiting なしでもう一度届く
+   */
+  | { type: 'host'; at: number; nodeId: string; pid: number; exe: string; waiting?: boolean }
 ) & { vt?: number }
 
 /**

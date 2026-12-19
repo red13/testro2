@@ -19,7 +19,7 @@ const state = reactive({
   /** 開始・停止の失敗など、画面に出すエラー */
   error: '',
   /** ノードID → デバイスホストのプロセス ID と実行ファイル（#68。シミュレーション・シナリオの実行中だけ） */
-  hosts: {} as Record<string, { pid: number; exe: string }>,
+  hosts: {} as Record<string, { pid: number; exe: string; waiting: boolean }>,
 })
 
 /** シミュレーションの状態（読み取り専用） */
@@ -39,7 +39,7 @@ export const clearHosts = () => {
 }
 
 const handleEvent = (e: SimEvent) => {
-  if (e.type === 'host') state.hosts[e.nodeId] = { pid: e.pid, exe: e.exe }
+  if (e.type === 'host') state.hosts[e.nodeId] = { pid: e.pid, exe: e.exe, waiting: e.waiting === true }
   if (e.type === 'linkState') {
     state.links[e.connectionId] = e.state
     if (e.error) state.linkErrors[e.connectionId] = e.error

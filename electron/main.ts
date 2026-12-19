@@ -371,6 +371,8 @@ const sim = createSimHandlers(event => {
   library: () => ({
     gcc: gccPath(),
     buildDir: hostBuildDir(cliProjectFile ?? project.snapshot().filePath, path.join(app.getPath('userData'), 'host-build')),
+    // 「起動時にデバッガを待つ」（#69）は画面からの実行だけ。コマンドラインからの実行では待たない
+    allowWaitDebugger: cliProjectFile === null,
   }),
 })
 

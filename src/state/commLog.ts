@@ -53,7 +53,9 @@ const toEntry = (e: SimEvent): Omit<LogEntry, 'id'> => {
     case 'output':
       return { at: e.at, kind: 'output', fromName: nodeName(e.nodeId), toName: '', connectionId: null, bytes: null, message: e.text }
     case 'host':
-      return { at: e.at, kind: 'host', fromName: nodeName(e.nodeId), toName: '', connectionId: null, bytes: null, message: `PID ${e.pid}  ${e.exe}` }
+      return { at: e.at, kind: 'host', fromName: nodeName(e.nodeId), toName: '', connectionId: null, bytes: null, message: e.waiting
+        ? `PID ${e.pid}  ${e.exe}  デバッガのアタッチ待ち（gdb -p ${e.pid} でアタッチして continue すると動き始めます）`
+        : `PID ${e.pid}  ${e.exe}` }
   }
 }
 
