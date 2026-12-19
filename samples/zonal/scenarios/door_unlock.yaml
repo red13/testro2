@@ -9,6 +9,7 @@ given:   # 施錠した状態にする
 when:
   - send:   { from: Switch, to: ZoneFront, text: "door=unlock" }
 then:
-  - expect: { from: ZoneRear, to: DoorLock, text: "unlock" }
+  # expect_none は expect より前に書く（expect の後に書くと、期待した受信より先に届いた受信を見逃す。#90）
   # ランプは変わらない
   - expect_none: { to: Lamp }
+  - expect: { from: ZoneRear, to: DoorLock, text: "unlock" }

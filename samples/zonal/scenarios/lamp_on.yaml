@@ -6,6 +6,7 @@ req: [REQ-LAMP-001]
 when:
   - send:   { from: Switch, to: ZoneFront, text: "lamp=on" }
 then:
-  - expect: { from: ZoneFront, to: Lamp, text: "on" }
+  # expect_none は expect より前に書く（expect の後に書くと、期待した受信より先に届いた受信を見逃す。#90）
   # ほかのゾーンには何も起きない
   - expect_none: { to: DoorLock }
+  - expect: { from: ZoneFront, to: Lamp, text: "on" }
