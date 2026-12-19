@@ -7,7 +7,7 @@ import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALY
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
 import { defaultGccPath } from './host/build'
-import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
+import { errorsOf, formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult, readAll } from './project/results'
 import { buildAnalytics, dayOf, formatAnalyticsMarkdown, type AnalyticsReport } from '../src/shared/analytics'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
@@ -229,7 +229,7 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
   const runConfig = resolveLibraryPaths(architecture, project.snapshot().filePath)
   if (!scenario) {
-    throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
+    throw new Error(`シナリオに誤りがあるため実行できません: ${errorsOf(issues).map(formatIssue).join(' / ')}`)
   }
   // 実行中は構成を変えられないようにする（手動のシミュレーションと同じ）
   project.setLocked(true)

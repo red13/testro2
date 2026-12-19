@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   OUTCOME_LABEL,
   formatBytes,
+  errorsOf,
   formatIssue,
   type Scenario,
   type ScenarioIssue,
@@ -208,7 +209,7 @@ const runOne = async (file: string, exists: boolean, dir: string, resultDir: str
   } catch (err) {
     return { file, error: `シナリオを読み込めません: ${(err as Error).message}` }
   }
-  if (!scenario) return { file, error: `シナリオに誤りがあるため実行できません\n${issues.map(formatIssue).join('\n')}` }
+  if (!scenario) return { file, error: `シナリオに誤りがあるため実行できません\n${errorsOf(issues).map(formatIssue).join('\n')}` }
 
   let result: ScenarioRunResult
   try {

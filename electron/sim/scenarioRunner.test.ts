@@ -6,7 +6,7 @@ import { VirtualEngine, type NodeBehavior, type NodeContext } from '../engine/en
 import { runScenario } from './scenarioRunner'
 import { createSimHandlers } from './handlers'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
-import { type Scenario, type ScenarioRunResult, validateScenario } from '../../src/shared/scenario'
+import { type Scenario, type ScenarioRunResult, errorsOf, validateScenario } from '../../src/shared/scenario'
 
 // シナリオの実行（#23）。ライブラリの代わりに JavaScript の振る舞いで、仮想時間のエンジンを動かす
 
@@ -50,7 +50,8 @@ const ctrlBehavior: NodeBehavior = {
 
 const scenarioOf = (config: SimConfig, steps: { when: unknown[]; then: unknown[]; given?: unknown[] }): Scenario => {
   const { scenario, issues } = validateScenario({ version: 1, id: 'id-1', name: 'テスト', req: ['REQ-1'], ...steps }, config)
-  expect(issues).toEqual([])
+  // 注意（#92。expect の後の expect_none）は、ここでは見ない（実行の動きを確かめるため、あえて書く場合がある）
+  expect(errorsOf(issues)).toEqual([])
   return scenario!
 }
 
