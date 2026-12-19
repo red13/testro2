@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ProjectStore, parseProjectFile, resolveLibraryPaths, serializeProject, validateArchitecture } from './store'
+import { ProjectStore, parseProjectFile, resolveLibraryPaths, serializeProject, toProjectRelativePath, validateArchitecture } from './store'
 import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
 
 const node = (id: string, name: string, x = 0, y = 0) =>
@@ -271,5 +271,38 @@ describe('ProjectStore', () => {
     expect(() => store.openFrom(other)).toThrow(/testro2 のプロジェクトファイルではありません/)
     expect(() => store.openFrom(path.join(dir, 'missing.testro.json'))).toThrow()
     expect(store.snapshot()).toEqual(before)
+  })
+})
+
+describe('toProjectRelativePath（#80）', () => {
+  const projectFile = path.join(os.tmpdir(), 'work', 'system.testro.json')
+  const inWork = (...p: string[]) => path.join(os.tmpdir(), 'work', ...p)
+
+  it('プロジェクトのフォルダの下は、相対パス（/ 区切り）にする', () => {
+    expect(toProjectRelativePath(inWork('lib', 'libecu.a'), projectFile)).toBe('lib/libecu.a')
+    expect(toProjectRelativePath(inWork('libecu.dll'), projectFile)).toBe('libecu.dll')
+  })
+
+  it('フォルダの外・未保存のプロジェクトは、選んだ絶対パスのまま', () => {
+    const outside = path.join(os.tmpdir(), 'other', 'libecu.a')
+    expect(toProjectRelativePath(outside, projectFile)).toBe(outside)
+    expect(toProjectRelativePath(inWork('lib', 'libecu.a'), null)).toBe(inWork('lib', 'libecu.a'))
+    // 名前が work で始まるだけの隣のフォルダは外
+    const sibling = path.join(os.tmpdir(), 'work2', 'libecu.a')
+    expect(toProjectRelativePath(sibling, projectFile)).toBe(sibling)
+  })
+
+  it('Windows：下のフォルダは / 区切りの相対パス、別のドライブは絶対パスのまま', () => {
+    const win = 'C:\\work\\system.testro.json'
+    expect(toProjectRelativePath('C:\\work\\build\\out\\libecu.dll', win, path.win32)).toBe('build/out/libecu.dll')
+    expect(toProjectRelativePath('D:\\libs\\libecu.dll', win, path.win32)).toBe('D:\\libs\\libecu.dll')
+    expect(toProjectRelativePath('C:\\other\\libecu.dll', win, path.win32)).toBe('C:\\other\\libecu.dll')
+  })
+
+  it('相対パスにしたものは、resolveLibraryPaths で元の場所に戻る', () => {
+    const lib = inWork('build', 'libecu.a')
+    const node = { ...sample().nodes[0], device: { ...sample().nodes[0].device, library: { path: toProjectRelativePath(lib, projectFile) } } }
+    const resolved = resolveLibraryPaths({ nodes: [node], connections: [] }, projectFile)
+    expect(resolved.nodes[0].device.library?.path).toBe(lib)
   })
 })
