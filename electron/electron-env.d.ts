@@ -31,4 +31,6 @@ interface Window {
   project: import('../src/shared/model').ProjectApi
   /** シナリオ（作成・編集・検証）の API */
   scenario: import('../src/shared/scenario').ScenarioApi
+  /** Analytics & Reports（#97）の API */
+  analytics: import('../src/shared/analytics').AnalyticsApi
 }
