@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { buildDeviceHost, defaultGccPath, writeHostSources } from './build'
+import { buildDeviceHost, defaultGccPath, fileStemOf, fileStemsOf, hostBuildDir, hostExePath, removeStaleHosts, writeHostSources } from './build'
 import { DeviceHost } from './deviceHost'
 import { createSimHandlers } from '../sim/handlers'
 import { VirtualRunner } from '../sim/virtualRunner'
@@ -48,7 +48,7 @@ const library = (name: 'echo' | 'counter' | 'misbehave' | 'no_entry' | 'periodic
 let seq = 0
 /** ライブラリとデバイスホストをリンクして起動する */
 const startHost = async (lib: string) => {
-  const exePath = await buildDeviceHost({ gcc, outDir: buildDir, id: `t${seq++}`, nodeName: 'Device', libraryPath: lib })
+  const exePath = await buildDeviceHost({ gcc, outDir: buildDir, fileStem: `t${seq++}`, nodeName: 'Device', libraryPath: lib })
   const libDir = path.dirname(lib)
   const env = { ...process.env }
   const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH'
@@ -78,6 +78,46 @@ describe('デバイスホストのソースの書き出し（#89）', () => {
   })
 })
 
+describe('デバイスホストのビルド先と名前（#67）', () => {
+  it('保存済みのプロジェクトなら、プロジェクトの隣の .testro2/host。未保存なら fallback', () => {
+    const project = path.join(os.tmpdir(), 'sys', 'my.testro.json')
+    expect(hostBuildDir(project, '/fallback')).toBe(path.join(os.tmpdir(), 'sys', '.testro2', 'host'))
+    expect(hostBuildDir(null, '/fallback')).toBe('/fallback')
+  })
+
+  it('ノード名をファイル名に使える形にする', () => {
+    expect(fileStemOf('ZoneFront')).toBe('ZoneFront')
+    expect(fileStemOf('前方ゾーン ECU')).toBe('前方ゾーン ECU')
+    expect(fileStemOf('a/b\\c:d*e?"f<g>h|i')).toBe('a_b_c_d_e__f_g_h_i')
+    expect(fileStemOf('ecu. ')).toBe('ecu__')
+    expect(fileStemOf('')).toBe('_')
+  })
+
+  it('置き換えた名前が重なるときは、後のノードにノードID を足す（大文字・小文字の違いも重なりとみなす）', () => {
+    const stems = fileStemsOf([
+      { id: 'n1', name: 'a/b' }, { id: 'n2', name: 'a_b' }, { id: 'n3', name: 'ECU' }, { id: 'n4', name: 'ecu' },
+    ])
+    expect([...stems.values()]).toEqual(['a_b', 'a_b-n2', 'ECU', 'ecu-n4'])
+  })
+
+  it('今のノードにない、前に作った実行ファイルとソースのフォルダを消す（ほかのファイルは消さない）', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-stale-'))
+    for (const stem of ['Keep', 'Old']) {
+      fs.writeFileSync(hostExePath(out, stem), 'x')
+      writeHostSources(out, stem)
+    }
+    fs.writeFileSync(path.join(out, 'memo.txt'), 'x')
+    removeStaleHosts(out, ['keep'])
+    expect(fs.existsSync(hostExePath(out, 'Keep'))).toBe(true)
+    expect(fs.existsSync(path.join(out, 'src', 'Keep'))).toBe(true)
+    expect(fs.existsSync(hostExePath(out, 'Old'))).toBe(false)
+    expect(fs.existsSync(path.join(out, 'src', 'Old'))).toBe(false)
+    expect(fs.existsSync(path.join(out, 'memo.txt'))).toBe(true)
+    // フォルダがまだなくても失敗しない
+    expect(() => removeStaleHosts(path.join(out, 'none'), [])).not.toThrow()
+  })
+})
+
 const suite = hasGcc ? describe : describe.skip
 if (!hasGcc) console.warn(`gcc（${gcc}）が見つからないため、デバイスホストのテストを飛ばします`)
 
@@ -88,7 +128,7 @@ suite('デバイスホスト', () => {
     const lib = library('echo', 'a')
     for (let round = 0; round < 3; round++) {
       const builds = Array.from({ length: 4 }, (_, i) =>
-        buildDeviceHost({ gcc, outDir, id: `n${i}`, nodeName: `Node${i}`, libraryPath: lib }))
+        buildDeviceHost({ gcc, outDir, fileStem: `n${i}`, nodeName: `Node${i}`, libraryPath: lib }))
       const results = await Promise.allSettled(builds)
       expect(results.filter(r => r.status === 'rejected').map(r => String((r as PromiseRejectedResult).reason).slice(0, 200))).toEqual([])
     }
@@ -169,7 +209,7 @@ suite('デバイスホスト', () => {
   })
 
   it('ビルドの失敗は原因が分かるエラーになる', async () => {
-    const base = { gcc, outDir: buildDir, id: 'err', nodeName: 'ECU' }
+    const base = { gcc, outDir: buildDir, fileStem: 'err', nodeName: 'ECU' }
     await expect(buildDeviceHost({ ...base, libraryPath: path.join(work, 'missing.a') }))
       .rejects.toThrow(/「ECU」のライブラリが見つかりません/)
     await expect(buildDeviceHost({ ...base, libraryPath: library('no_entry', 'a') }))
@@ -306,6 +346,22 @@ suite('周期送信・タイマー（#33）', () => {
       connections: [createConnection(ext.id, dev.id), createConnection(dev.id, other.id)],
     }))
   }
+
+  it('実行ファイルはノード名で名付け、名前を変えたら古いものは消す（#67）', async () => {
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-named-'))
+    const cfg = config(library('echo', 'a'))
+    const libs = await startLibraryNodes(cfg, { gcc, buildDir: outDir }, () => {})
+    await libs.stop()
+    expect(fs.existsSync(hostExePath(outDir, 'Dev'))).toBe(true)
+    expect(fs.existsSync(path.join(outDir, 'src', 'Dev', 'testro2_host.c'))).toBe(true)
+
+    cfg.nodes[2].name = 'Dev2'
+    const again = await startLibraryNodes(cfg, { gcc, buildDir: outDir }, () => {})
+    await again.stop()
+    expect(fs.existsSync(hostExePath(outDir, 'Dev2'))).toBe(true)
+    expect(fs.existsSync(hostExePath(outDir, 'Dev'))).toBe(false)
+    expect(fs.existsSync(path.join(outDir, 'src', 'Dev'))).toBe(false)
+  }, 60_000)
 
   /** ライブラリを起動して仮想時間のエンジンで動かす（実時間を待たない）。結果は「vt 種類 送信元->送信先 内容」 */
   const runVirtual = async (lib: string, until: number, inject?: (engine: VirtualEngine, cfg: SimConfig) => Promise<void>) => {

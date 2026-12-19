@@ -6,13 +6,13 @@ import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALYTICS_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
-import { defaultGccPath } from './host/build'
+import { defaultGccPath, hostBuildDir } from './host/build'
 import { errorsOf, formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult, readAll } from './project/results'
 import { buildAnalytics, dayOf, formatAnalyticsMarkdown, type AnalyticsReport } from '../src/shared/analytics'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
-import { cliArgsOf, runCommand } from './cli/run'
+import { cliArgsOf, parseRunArgs, runCommand } from './cli/run'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -358,13 +358,20 @@ ipcMain.handle(SETTINGS_CHANNEL.openLogDir, async () => {
   if (error) throw new Error(error)
 })
 
+/** コマンドラインから実行するときのプロジェクトファイル（画面では null。プロジェクトは ProjectStore が持つ） */
+let cliProjectFile: string | null = null
+
 const sim = createSimHandlers(event => {
   if (win && !win.isDestroyed()) win.webContents.send(SIM_CHANNEL.event, event)
 }, {
   // 通信ログは設定が ON のときだけファイルに出力する
   logDir: () => (settings.get().log.enabled ? logDir() : null),
-  // ライブラリはデバイスホストとリンクし、実行ファイルをアプリのデータフォルダに置く
-  library: () => ({ gcc: gccPath(), buildDir: path.join(app.getPath('userData'), 'host-build') }),
+  // ライブラリはデバイスホストとリンクし、実行ファイルをプロジェクトの隣の .testro2/host に置く（#67）。
+  // プロジェクトを保存していなければ、アプリのデータフォルダに置く
+  library: () => ({
+    gcc: gccPath(),
+    buildDir: hostBuildDir(cliProjectFile ?? project.snapshot().filePath, path.join(app.getPath('userData'), 'host-build')),
+  }),
 })
 
 // ---- デバイス間通信シミュレーション ----
@@ -403,6 +410,11 @@ const writeLine = (stream: NodeJS.WriteStream) => (line: string) => {
 const flush = (stream: NodeJS.WriteStream) => new Promise<void>(resolve => stream.write('', () => resolve()))
 
 if (cliArgs) {
+  try {
+    cliProjectFile = path.resolve(parseRunArgs(cliArgs).project)
+  } catch {
+    // 引数の誤りは runCommand が報告する
+  }
   app.whenReady().then(async () => {
     let code = 3
     try {
