@@ -455,6 +455,17 @@ suite('周期送信・タイマー（#33）', () => {
     }
   }, 60_000)
 
+  it('デバッガを待つのは上限まで。アタッチされなければ、分かるメッセージで起動に失敗する（#104）', async () => {
+    const cfg = config(library('echo', 'a'))
+    cfg.nodes[2].device.library!.waitDebugger = true
+    const waiting: boolean[] = []
+    await expect(startLibraryNodes(cfg, { gcc, buildDir, allowWaitDebugger: true, debuggerWaitTimeoutMs: 800 }, () => {},
+      (_, __, ___, w) => waiting.push(w)))
+      .rejects.toThrow(/「Dev」のライブラリを起動できませんでした: 800ms 以内にデバッガがアタッチされませんでした/)
+    // PID は先に知らされている（アタッチ待ち）
+    expect(waiting).toEqual([true])
+  }, 60_000)
+
   it('ホストは、環境変数で頼まれたときだけデバッガを待つ（#69）', async () => {
     const exePath = await buildDeviceHost({ gcc, outDir: buildDir, fileStem: 'wait', nodeName: 'Wait', libraryPath: library('echo', 'a') })
     // 待つ設定：起動の上限を短くすると、READY が来ずに失敗する
