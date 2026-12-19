@@ -5,12 +5,13 @@ import path from 'node:path'
 import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
-import { ProjectStore, PROJECT_FILE_EXTENSION } from './project/store'
+import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths } from './project/store'
 import { defaultGccPath } from './host/build'
 import { formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult } from './project/results'
 import { scenarioDir, listScenarios, readScenario, saveScenario, parseScenarioText, createScenario, deleteScenario } from './project/scenarios'
 import { type ProjectSnapshot, createId } from '../src/shared/model'
+import { cliArgsOf, runCommand } from './cli/run'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -217,6 +218,8 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   const architecture = project.getArchitecture()
   const source = readScenario(dir, file)
   const { scenario, issues } = parseScenarioText(source, architecture)
+  // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
+  const runConfig = resolveLibraryPaths(architecture, project.snapshot().filePath)
   if (!scenario) {
     throw new Error(`シナリオに誤りがあるため実行できません: ${issues.map(formatIssue).join(' / ')}`)
   }
@@ -227,7 +230,7 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   }
   let result: ScenarioRunResult
   try {
-    result = await sim.runScenario(architecture, scenario, file, progress)
+    result = await sim.runScenario(runConfig, scenario, file, progress)
   } finally {
     project.setLocked(false)
   }
@@ -338,7 +341,8 @@ const sim = createSimHandlers(event => {
 ipcMain.handle(SIM_CHANNEL.start, async () => {
   project.setLocked(true)
   try {
-    return await sim.start(project.getArchitecture())
+    // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
+    return await sim.start(resolveLibraryPaths(project.getArchitecture(), project.snapshot().filePath))
   } catch (err) {
     project.setLocked(false)
     throw err
@@ -358,4 +362,29 @@ app.on('before-quit', () => {
   void sim.stop()
 })
 
-app.whenReady().then(createWindow)
+// `testro2 run <プロジェクト>` で起動したときは、画面を出さずにシナリオを実行して終了する（#74）
+const cliArgs = cliArgsOf(process.argv, app.isPackaged)
+
+/** 標準出力・標準エラーに書き、書き終わるまで待てるようにする（終了の直前に出力が切れないように） */
+const writeLine = (stream: NodeJS.WriteStream) => (line: string) => {
+  stream.write(`${line}\n`)
+}
+const flush = (stream: NodeJS.WriteStream) => new Promise<void>(resolve => stream.write('', () => resolve()))
+
+if (cliArgs) {
+  app.whenReady().then(async () => {
+    let code = 3
+    try {
+      ;({ code } = await runCommand(cliArgs, {
+        sim,
+        io: { out: writeLine(process.stdout), err: writeLine(process.stderr) },
+      }))
+    } catch (err) {
+      process.stderr.write(`エラー: ${err instanceof Error ? err.message : String(err)}\n`)
+    }
+    await Promise.all([flush(process.stdout), flush(process.stderr)])
+    app.exit(code)
+  })
+} else {
+  app.whenReady().then(createWindow)
+}
