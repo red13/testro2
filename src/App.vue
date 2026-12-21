@@ -39,10 +39,7 @@ const menuItems = [
       <div style="background: rgba(139, 92, 246, 0.1); border-radius: 16px; padding: 8px; box-shadow: 0 0 20px rgba(139, 92, 246, 0.2); border: 1px solid rgba(139, 92, 246, 0.3);">
         <img :src="appLogo" alt="Logo" style="width: 56px; height: 56px; display: block;" />
       </div>
-      <div>
-        <h1 style="margin-bottom: 0; line-height: 1.1;">testro2 Dashboard</h1>
-        <p style="color: var(--text-muted); margin-top: 8px;">A premium automated testing interface.</p>
-      </div>
+      <h1 style="margin: 0; line-height: 1.1;">testro2 Dashboard</h1>
     </div>
 
     <!-- Graphical Editor -->
