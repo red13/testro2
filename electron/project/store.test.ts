@@ -153,6 +153,21 @@ describe('ライブラリの紐付け', () => {
     expect(resolved.nodes[0].device.library).toEqual({ path: path.join(os.tmpdir(), 'lib', 'a.a'), waitDebugger: true })
   })
 
+  it('スタブ（#111）を保存・読み込みできる。外部のノードだけ。消したノードを指すルールは取り除く', () => {
+    const ext = (stub: unknown, role = 'external') => ({
+      nodes: [{ ...node('a', 'A'), role, device: { kind: 'Sensor', host: '127.0.0.1', port: 0, stub } }, node('b', 'B')],
+      connections: [],
+    })
+    const stub = [
+      { type: 'reply', from: 'b', when: { json: { cmd: 'unlock' } }, reply: { json: { status: 'unlocked' } } },
+      { type: 'every', periodMs: 100, to: 'gone', send: { text: 'off' } },
+    ]
+    const ok = validateArchitecture(ext(stub))
+    expect(ok.ok && parseProjectFile(serializeProject(ok.architecture)).nodes[0].device.stub).toEqual([stub[0]])
+    expect(firstError(ext(stub, 'target'))).toMatch(/device\.stub は外部のノードにだけ設定できます/)
+    expect(firstError(ext([{ type: 'every', periodMs: -1, to: 'b', send: { text: 'x' } }]))).toMatch(/nodes\[0\]\.device\.stub\[0\]\.periodMs は 1 以上の整数/)
+  })
+
   it('ライブラリを指定していないノードには library が付かない', () => {
     const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
     expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)

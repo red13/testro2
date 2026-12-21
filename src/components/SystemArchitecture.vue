@@ -113,6 +113,12 @@ const saveNodeEdit = (edit: NodeEdit) => {
   editingNodeId.value = null
 }
 
+/** ノードとつながっているノード（名前の順。スタブの送信元・宛先に選べる。#111） */
+const peersOf = (id: string) => {
+  const ids = new Set(connections.value.flatMap(c => (c.from === id ? [c.to] : c.to === id ? [c.from] : [])))
+  return nodes.value.filter(n => ids.has(n.id)).map(n => ({ id: n.id, name: n.name })).sort((a, b) => a.name.localeCompare(b.name))
+}
+
 /** パスの最後の部分（ファイル名） */
 const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
 
@@ -375,7 +381,7 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="node.role === 'external' && node.device.stub?.length"> · スタブ {{ node.device.stub.length }} 件</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
           <!-- デバイスホストのプロセス ID（#68。gdb -p でアタッチするため）。実行中だけ -->
           <span v-if="locked && simulation.hosts[node.id]" class="node-pid" :title="simulation.hosts[node.id].exe">
@@ -429,6 +435,7 @@ const getActiveLine = () => {
                     :key="editingNode.id"
                     :node="editingNode"
                     :other-names="nodes.filter(n => n.id !== editingNode!.id).map(n => n.name)"
+                    :peers="peersOf(editingNode.id)"
                     @save="saveNodeEdit"
                     @cancel="editingNodeId = null" />
   </div>

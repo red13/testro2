@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import { type DeviceNode, type NodeEdit, type NodeRole, isValidNodeName, NODE_NAME_RULE, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
+import { ref, computed, reactive } from 'vue'
+import { type DeviceNode, type NodeEdit, type NodeRole, type StubRule, isValidNodeName, NODE_NAME_RULE, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
+import { formToRule, ruleToForm, type StubRowForm } from '../shared/stub'
+import StubEditor from './StubEditor.vue'
 
-/** otherNames: ほかのノードの名前（名前の重複を防ぐため） */
-const props = defineProps<{ node: DeviceNode; otherNames: string[] }>()
+/**
+ * otherNames: ほかのノードの名前（名前の重複を防ぐため）
+ * peers: このノードとつながっているノード（スタブの送信元・宛先に選べる。#111）
+ */
+const props = defineProps<{ node: DeviceNode; otherNames: string[]; peers: { id: string; name: string }[] }>()
 const emit = defineEmits<{
   save: [edit: NodeEdit]
   cancel: []
@@ -16,6 +21,10 @@ const library = ref(props.node.device.library?.path ?? '')
 /** 起動時にデバッガを待つ（#69） */
 const waitDebugger = ref(props.node.device.library?.waitDebugger === true)
 const libraryError = ref('')
+/** スタブ（#111）。外部のノードだけ。フォームの行（入力欄の文字列のまま）で編集する */
+const stubRows = reactive<StubRowForm[]>((props.node.device.stub ?? []).map(ruleToForm))
+const peerIds = computed(() => new Set(props.peers.map(p => p.id)))
+const stubResults = computed(() => stubRows.map(r => formToRule(r, peerIds.value)))
 
 // ライブラリ（.a / .dll）をファイル選択ダイアログで選ぶ
 const chooseLibrary = async () => {
@@ -46,6 +55,7 @@ const errors = computed(() => {
   if (String(port.value).trim() === '' || !Number.isInteger(p) || p < 0 || p > 65535) {
     list.push('port は 0〜65535 の整数で入力してください（0 = 自動）')
   }
+  if (role.value === 'external' && stubResults.value.some(r => r.errors.length > 0)) list.push('スタブの誤りを直してください')
   return list
 })
 
@@ -53,6 +63,8 @@ const save = () => {
   if (errors.value.length > 0) return
   // ライブラリはテスト対象のノードだけに紐付ける
   const libraryPath = role.value === 'target' ? library.value.trim() : ''
+  // スタブは外部のノードだけに設定する
+  const stub: StubRule[] = role.value === 'external' ? stubResults.value.map(r => r.rule!) : []
   emit('save', {
     name: name.value.trim(),
     role: role.value,
@@ -61,6 +73,7 @@ const save = () => {
       host: host.value.trim(),
       port: Number(port.value),
       ...(libraryPath ? { library: { path: libraryPath, ...(waitDebugger.value ? { waitDebugger: true } : {}) } } : {}),
+      ...(stub.length > 0 ? { stub } : {}),
     },
   })
 }
@@ -68,7 +81,7 @@ const save = () => {
 
 <template>
   <div class="overlay" @click.self="emit('cancel')" @keydown.esc="emit('cancel')">
-    <form class="dialog" @submit.prevent="save">
+    <form class="dialog" :class="{ wide: role === 'external' }" @submit.prevent="save">
       <h3>Edit Configuration</h3>
 
       <label>
@@ -118,6 +131,8 @@ const save = () => {
         <input v-model="port" type="number" min="0" max="65535" />
       </label>
 
+      <StubEditor v-if="role === 'external'" :rows="stubRows" :peers="peers" />
+
       <ul v-if="errors.length > 0" class="errors">
         <li v-for="e in errors" :key="e">{{ e }}</li>
       </ul>
@@ -152,6 +167,13 @@ const save = () => {
   gap: 12px;
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
   color: var(--text-main);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+/* 外部のノードは、スタブの欄があるので広くする（#111） */
+.dialog.wide {
+  width: 560px;
 }
 
 h3 {
