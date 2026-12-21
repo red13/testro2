@@ -3,7 +3,7 @@
 // - 周期送信：決まった周期で、決まった宛先へ決まったデータを送る
 // データの書き方と一致のしかたは、シナリオ（text / bytes / json。書いた部分だけ比べる）と同じ
 
-import type { StubRule } from './model'
+import type { StubData, StubRule } from './model'
 import { type DataSpec, type JsonValue, parseBytesPattern } from './scenario'
 
 /** データの種類（シナリオの DataSpec のキー） */
@@ -18,10 +18,10 @@ export const STUB_RULE_LABEL: Record<StubRule['type'], string> = {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /** データの種類 */
-export const dataKindOf = (spec: DataSpec): StubDataKind => ('bytes' in spec ? 'bytes' : 'text' in spec ? 'text' : 'json')
+export const dataKindOf = (spec: StubData): StubDataKind => ('bytes' in spec ? 'bytes' : 'text' in spec ? 'text' : 'json')
 
 /** データを入力欄の文字列にする（json は JSON の文字列） */
-export const dataTextOf = (spec: DataSpec): string =>
+export const dataTextOf = (spec: StubData): string =>
   ('bytes' in spec ? spec.bytes : 'text' in spec ? spec.text : JSON.stringify(spec.json))
 
 /**

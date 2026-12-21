@@ -1,5 +1,5 @@
 import type { SimConfig, StubReplyRule } from '../../src/shared/model'
-import { encodeData, matchData } from '../../src/shared/scenario'
+import { type DataSpec, encodeData, matchData } from '../../src/shared/scenario'
 import type { NodeBehavior } from './engine'
 
 /** スタブ（#111）を設定した外部のノード */
@@ -20,12 +20,12 @@ export const stubBehaviors = (config: SimConfig): Record<string, NodeBehavior> =
     const everys = rules.filter(r => r.type === 'every')
     behaviors[node.id] = {
       start(ctx) {
-        for (const e of everys) ctx.every(e.periodMs, () => ctx.send(e.to, encodeData(e.send)))
+        for (const e of everys) ctx.every(e.periodMs, () => ctx.send(e.to, encodeData(e.send as DataSpec)))
       },
       receive(ctx, message) {
         const hit = replies.find(r => (r.from === undefined || r.from === message.from) &&
-          (r.when === undefined || matchData(r.when, message.bytes)))
-        if (hit) ctx.send(message.from, encodeData(hit.reply))
+          (r.when === undefined || matchData(r.when as DataSpec, message.bytes)))
+        if (hit) ctx.send(message.from, encodeData(hit.reply as DataSpec))
       },
     }
   }

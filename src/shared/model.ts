@@ -1,7 +1,5 @@
 // renderer（Vue）と main（シミュレーション）で共用するデータモデル
 
-import type { DataSpec } from './scenario'
-
 /** 画面上でのノードの色分け */
 export type NodeColor = 'primary' | 'secondary' | 'accent'
 
@@ -36,13 +34,19 @@ export type LibraryRef = {
 }
 
 /**
+ * スタブのデータ（#111）。シナリオの DataSpec と同じ形（text / bytes / json のどれか1つ）。
+ * json は unknown にしておく（再帰する型にすると、画面の ref の型を展開するときに深くなりすぎるため）
+ */
+export type StubData = { bytes: string } | { text: string } | { json: unknown }
+
+/**
  * スタブの「受信したら応答」（#111）。from（ノードID。省略はすべて）から、when に一致する受信があれば、
  * 受けた時刻のうちに送信元へ reply を返す。when は書いた部分だけ比べる（省略は何でも）。
  * 合うルールが複数あれば、上にあるもの1つだけが返す
  */
-export type StubReplyRule = { type: 'reply'; from?: string; when?: DataSpec; reply: DataSpec }
+export type StubReplyRule = { type: 'reply'; from?: string; when?: StubData; reply: StubData }
 /** スタブの「周期送信」（#111）。periodMs ごとに to（ノードID）へ send を送る（最初は periodMs の時刻） */
-export type StubEveryRule = { type: 'every'; periodMs: number; to: string; send: DataSpec }
+export type StubEveryRule = { type: 'every'; periodMs: number; to: string; send: StubData }
 export type StubRule = StubReplyRule | StubEveryRule
 
 /** ライブラリの指定を複製する（waitDebugger は true のときだけ持つ） */
