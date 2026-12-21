@@ -452,6 +452,27 @@ describe('createSimHandlers().runScenario', () => {
     return { ...ids, events, sim, dir }
   }
 
+  it('外部のノードのスタブ（#111）も動かす。スタブの応答をシナリオで確かめられる', async () => {
+    const { config, sim, ctrl } = setup()
+    // ctrl — door（外部・スタブ）を足す
+    const door = createDeviceNode({ name: 'door', x: 0, y: 0, color: 'primary', role: 'external',
+      device: { stub: [{ type: 'reply', when: { text: 'UNLOCK' }, reply: { text: 'UNLOCKED' } }] } })
+    config.nodes.push(JSON.parse(JSON.stringify(door)))
+    config.connections.push(createConnection(ctrl, door.id))
+    const scenario = scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'door', text: 'UNLOCK' } }],
+      then: [{ expect: { from: 'door', to: 'ctrl', text: 'UNLOCKED' } }],
+    })
+    expect((await sim.runScenario(config, scenario, 'door.yaml')).outcome).toBe('passed')
+  })
+
+  it('スタブを設定した構成は、TCP 方式では開始できない（#111）', async () => {
+    const { config, sim, alarm } = setup()
+    config.nodes.find(n => n.id === alarm)!.device.stub = [{ type: 'reply', reply: { text: 'x' } }]
+    for (const c of config.connections) c.transport = 'tcp'
+    await expect(sim.start(config)).rejects.toThrow(/スタブを設定した構成は、内部キュー方式でだけ動かせます/)
+  })
+
   it('実行し、送受信を通常のシミュレーションと同じように通知・記録する', async () => {
     const { config, sim, events } = setup()
     const scenario = scenarioOf(config, {

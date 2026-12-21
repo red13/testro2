@@ -17,6 +17,7 @@ import {
   isValidNodeName,
   NODE_NAME_RULE,
 } from '../../src/shared/model'
+import { readStubRules } from '../../src/shared/stub'
 
 /** プロジェクトファイルの形式のバージョン。形式を変えたら上げる */
 export const PROJECT_FILE_VERSION = 1
@@ -47,6 +48,7 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
 
   const nodes: DeviceNode[] = []
   const nodeIds = new Set<string>()
+  const rawStubs: { index: number; at: string; raw: unknown }[] = []
   // シナリオ（#22）・ライブラリの送信先（#33）はノードを名前で指定するため、名前の重複は認めない
   const nodeNames = new Set<string>()
   ;(data.nodes as unknown[]).forEach((n, i) => {
@@ -84,8 +86,13 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
         errors.push(`${at}.device.library.waitDebugger は true か false です`)
       }
     }
+    // スタブ（#111）は外部のノードだけ。中身は、すべてのノードを読んでから調べる（送信元・宛先のノードID を確かめるため）
+    if (device?.stub !== undefined && ((n.role as NodeRole | undefined) ?? DEFAULT_NODE_ROLE) !== 'external') {
+      errors.push(`${at}.device.stub は外部のノードにだけ設定できます`)
+    }
     if (errors.length > before || !device) return
 
+    if (device.stub !== undefined) rawStubs.push({ index: nodes.length, at: `${at}.device.stub`, raw: device.stub })
     nodeIds.add(n.id as string)
     nodeNames.add(n.name as string)
     nodes.push({
@@ -105,6 +112,12 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
       },
     })
   })
+
+  for (const { index, at, raw } of rawStubs) {
+    const { rules, errors: stubErrors } = readStubRules(raw, at, nodeIds)
+    errors.push(...stubErrors)
+    if (rules.length > 0) nodes[index].device.stub = rules
+  }
 
   const connections: Connection[] = []
   const connectionIds = new Set<string>()

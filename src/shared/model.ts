@@ -16,6 +16,11 @@ export type DeviceInfo = {
    * Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かす
    */
   library?: LibraryRef
+  /**
+   * スタブ（#111）。外部のノードの簡単な動作（受信したら応答・周期送信）。上から順に調べる。
+   * 内部キュー方式の構成でだけ動く
+   */
+  stub?: StubRule[]
 }
 
 export type LibraryRef = {
@@ -27,6 +32,22 @@ export type LibraryRef = {
    */
   waitDebugger?: boolean
 }
+
+/**
+ * スタブのデータ（#111）。シナリオの DataSpec と同じ形（text / bytes / json のどれか1つ）。
+ * json は unknown にしておく（再帰する型にすると、画面の ref の型を展開するときに深くなりすぎるため）
+ */
+export type StubData = { bytes: string } | { text: string } | { json: unknown }
+
+/**
+ * スタブの「受信したら応答」（#111）。from（ノードID。省略はすべて）から、when に一致する受信があれば、
+ * 受けた時刻のうちに送信元へ reply を返す。when は書いた部分だけ比べる（省略は何でも）。
+ * 合うルールが複数あれば、上にあるもの1つだけが返す
+ */
+export type StubReplyRule = { type: 'reply'; from?: string; when?: StubData; reply: StubData }
+/** スタブの「周期送信」（#111）。periodMs ごとに to（ノードID）へ send を送る（最初は periodMs の時刻） */
+export type StubEveryRule = { type: 'every'; periodMs: number; to: string; send: StubData }
+export type StubRule = StubReplyRule | StubEveryRule
 
 /** ライブラリの指定を複製する（waitDebugger は true のときだけ持つ） */
 export const copyLibraryRef = (lib: LibraryRef): LibraryRef =>
@@ -106,6 +127,7 @@ export const createDeviceNode = (
     host: params.device?.host ?? DEFAULT_HOST,
     port: params.device?.port ?? 0,
     ...(params.device?.library ? { library: copyLibraryRef(params.device.library) } : {}),
+    ...(params.device?.stub?.length ? { stub: JSON.parse(JSON.stringify(params.device.stub)) as StubRule[] } : {}),
   },
 })
 
