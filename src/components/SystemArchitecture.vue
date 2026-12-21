@@ -168,7 +168,7 @@ const addNode = () => {
   const color = colors[Math.floor(Math.random() * colors.length)]
 
   nodes.value.push(createDeviceNode({
-    name: uniqueNodeName('New Node', nodes.value.map(n => n.name)),
+    name: uniqueNodeName('NewNode', nodes.value.map(n => n.name)),
     x: Math.round(100 + Math.random() * 200),
     y: Math.round(100 + Math.random() * 200),
     color,

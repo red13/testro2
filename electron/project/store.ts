@@ -14,6 +14,8 @@ import {
   TRANSPORTS,
   copyLibraryRef,
   createDefaultArchitecture,
+  isValidNodeName,
+  NODE_NAME_RULE,
 } from '../../src/shared/model'
 
 /** プロジェクトファイルの形式のバージョン。形式を変えたら上げる */
@@ -58,7 +60,10 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (!isNonEmptyString(n.id)) errors.push(`${at}.id がありません`)
     else if (nodeIds.has(n.id)) errors.push(`${at}.id「${n.id}」が重複しています`)
     if (!isNonEmptyString(n.name)) errors.push(`${at}.name がありません`)
-    else if (nodeNames.has(n.name)) errors.push(`ノード名「${n.name}」が重複しています（ノード名は重複しないようにしてください）`)
+    else if (!isValidNodeName(n.name)) {
+      errors.push(`ノード名「${n.name}」は使えません。${NODE_NAME_RULE}（プロジェクトファイルの ${at}.name を変えてください。` +
+        'シナリオやライブラリの中で使っている名前も合わせて変えてください）')
+    } else if (nodeNames.has(n.name)) errors.push(`ノード名「${n.name}」が重複しています（ノード名は重複しないようにしてください）`)
     if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) errors.push(`${at} の位置（x, y）が数値ではありません`)
     if (!COLORS.includes(n.color as NodeColor)) errors.push(`${at}.color は ${COLORS.join(' / ')} のいずれかです`)
     // role は #34 で追加した項目。書いていない（それより前に保存した）ファイルはテスト対象として扱う
