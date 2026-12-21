@@ -109,11 +109,22 @@ export const createDeviceNode = (
   },
 })
 
-/** names と重ならない名前にする（base、base 2、base 3 …） */
+/**
+ * ノード名に使える文字（#114）：英数字と - _ だけ。
+ * ノード名はシナリオ・ライブラリ・実行ファイル名（host-<ノード名>）で文字列として使い、
+ * バス（#65）のデータでは区切り文字で並べるため、それ以外の文字を使えないようにする
+ */
+export const NODE_NAME_PATTERN = /^[A-Za-z0-9_-]+$/
+/** ノード名の決まりの説明（誤りのメッセージに使う） */
+export const NODE_NAME_RULE = 'ノード名に使えるのは、英数字と - _ だけです'
+/** ノード名として使えるか（空でなく、英数字と - _ だけ） */
+export const isValidNodeName = (name: string): boolean => NODE_NAME_PATTERN.test(name)
+
+/** names と重ならない名前にする（base、base_2、base_3 …。ノード名の決まりに合うよう _ でつなぐ） */
 export const uniqueNodeName = (base: string, names: Iterable<string>): string => {
   const used = new Set(names)
   if (!used.has(base)) return base
-  for (let i = 2; ; i++) if (!used.has(`${base} ${i}`)) return `${base} ${i}`
+  for (let i = 2; ; i++) if (!used.has(`${base}_${i}`)) return `${base}_${i}`
 }
 
 export const createConnection = (from: string, to: string, transport: Transport = 'queue'): Connection => ({

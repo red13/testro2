@@ -40,6 +40,9 @@ describe('validateArchitecture', () => {
     const bad = (patch: Record<string, unknown>) => ({ nodes: [{ ...node('a', 'A'), ...patch }], connections: [] })
     expect(firstError(bad({ id: '' }))).toMatch(/id がありません/)
     expect(firstError(bad({ name: ' ' }))).toMatch(/name がありません/)
+    // ノード名は英数字と - _ だけ（#114）。読み込めないエラーにして、変え方を示す
+    expect(firstError(bad({ name: 'Zone Front' }))).toMatch(/ノード名「Zone Front」は使えません。ノード名に使えるのは、英数字と - _ だけです（プロジェクトファイルの nodes\[0\]\.name を変えてください/)
+    expect(firstError(bad({ name: '前方' }))).toMatch(/は使えません/)
     expect(firstError(bad({ x: 'left' }))).toMatch(/位置/)
     expect(firstError(bad({ color: 'red' }))).toMatch(/color/)
     expect(firstError(bad({ device: undefined }))).toMatch(/device がありません/)

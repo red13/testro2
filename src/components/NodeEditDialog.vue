@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { type DeviceNode, type NodeEdit, type NodeRole, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
+import { type DeviceNode, type NodeEdit, type NodeRole, isValidNodeName, NODE_NAME_RULE, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
 
 /** otherNames: ほかのノードの名前（名前の重複を防ぐため） */
 const props = defineProps<{ node: DeviceNode; otherNames: string[] }>()
@@ -39,6 +39,7 @@ const port = ref<number | string>(props.node.device.port)
 const errors = computed(() => {
   const list: string[] = []
   if (name.value.trim() === '') list.push('名前を入力してください')
+  else if (!isValidNodeName(name.value.trim())) list.push(NODE_NAME_RULE)
   else if (props.otherNames.includes(name.value.trim())) list.push('同じ名前のノードがあります（シナリオでノードを名前で指定するため、重複できません）')
   if (host.value.trim() === '') list.push('host を入力してください')
   const p = Number(port.value)
@@ -72,7 +73,7 @@ const save = () => {
 
       <label>
         <span>名前</span>
-        <input v-model="name" autofocus />
+        <input v-model="name" autofocus placeholder="英数字と - _（例：ZoneFront）" />
       </label>
       <div class="role-row">
         <span>役割</span>
