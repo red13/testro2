@@ -1,8 +1,5 @@
 // renderer（Vue）と main（シミュレーション）で共用するデータモデル
 
-/** 画面上でのノードの色分け */
-export type NodeColor = 'primary' | 'secondary' | 'accent'
-
 /** ノードが模擬するデバイスの情報 */
 export type DeviceInfo = {
   /** デバイス種別（例: 'ECU', 'Sensor', 'Stub'） */
@@ -78,12 +75,17 @@ export type DeviceNode = {
   // 以下は表示用
   x: number
   y: number
-  color: NodeColor
+  /**
+   * アイコン（#66）。組み込みのアイコンの ID（例 'gateway'）か、ユーザーの画像（.svg / .png）のパス。
+   * 画像のパスは、プロジェクトのフォルダの下なら相対パス（ライブラリのパスと同じ）。省略は汎用のアイコン。
+   * ノードの色分け（color）は #66 でなくした（アイコンで見分ける）
+   */
+  icon?: string
   device: DeviceInfo
 }
 
 /** 編集ダイアログで変更できる項目 */
-export type NodeEdit = Pick<DeviceNode, 'name' | 'role' | 'device'>
+export type NodeEdit = Pick<DeviceNode, 'name' | 'role' | 'icon' | 'device'>
 
 /**
  * 通信方式。
@@ -114,14 +116,14 @@ export const DEFAULT_HOST = '127.0.0.1'
 export const createId = (): string => crypto.randomUUID()
 
 export const createDeviceNode = (
-  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'color'> & { role?: NodeRole; device?: Partial<DeviceInfo> }
+  params: Pick<DeviceNode, 'name' | 'x' | 'y' | 'icon'> & { role?: NodeRole; device?: Partial<DeviceInfo> }
 ): DeviceNode => ({
   id: createId(),
   name: params.name,
   role: params.role ?? DEFAULT_NODE_ROLE,
   x: params.x,
   y: params.y,
-  color: params.color,
+  ...(params.icon ? { icon: params.icon } : {}),
   device: {
     kind: params.device?.kind ?? 'Device',
     host: params.device?.host ?? DEFAULT_HOST,
@@ -186,18 +188,19 @@ export type Architecture = SimConfig
  * ノード名はシナリオやライブラリ（red13/testro2-library-sample の cgw・zone_front・zone_rear）で使うため、英数字の短い名前にする
  */
 export const createDefaultArchitecture = (): Architecture => {
-  const external = (name: string, kind: string, x: number, y: number) =>
-    createDeviceNode({ name, x, y, color: 'primary', role: 'external', device: { kind } })
-  const target = (name: string, kind: string, x: number, y: number, color: NodeColor) =>
-    createDeviceNode({ name, x, y, color, role: 'target', device: { kind } })
+  // アイコンは組み込みのアイコンセット（#66。src/shared/nodeIcons.ts）
+  const external = (name: string, kind: string, icon: string, x: number, y: number) =>
+    createDeviceNode({ name, x, y, icon, role: 'external', device: { kind } })
+  const target = (name: string, kind: string, icon: string, x: number, y: number) =>
+    createDeviceNode({ name, x, y, icon, role: 'target', device: { kind } })
 
-  const tester = external('Tester', 'Tester', 360, 30)
-  const cgw = target('CGW', 'Gateway', 360, 170, 'accent')
-  const zoneFront = target('ZoneFront', 'ZoneECU', 180, 310, 'secondary')
-  const zoneRear = target('ZoneRear', 'ZoneECU', 540, 310, 'secondary')
-  const sw = external('Switch', 'Sensor', 60, 450)
-  const lamp = external('Lamp', 'Actuator', 280, 450)
-  const doorLock = external('DoorLock', 'Actuator', 540, 450)
+  const tester = external('Tester', 'Tester', 'tester', 360, 30)
+  const cgw = target('CGW', 'Gateway', 'gateway', 360, 170)
+  const zoneFront = target('ZoneFront', 'ZoneECU', 'zone', 180, 310)
+  const zoneRear = target('ZoneRear', 'ZoneECU', 'zone', 540, 310)
+  const sw = external('Switch', 'Sensor', 'switch', 60, 450)
+  const lamp = external('Lamp', 'Actuator', 'lamp', 280, 450)
+  const doorLock = external('DoorLock', 'Actuator', 'lock', 540, 450)
 
   return {
     nodes: [tester, cgw, zoneFront, zoneRear, sw, lamp, doorLock],
@@ -362,4 +365,11 @@ export type ProjectApi = {
   onChanged(callback: (snapshot: ProjectSnapshot) => void): () => void
   /** ライブラリ（.a / .dll）を選ぶダイアログを開き、選ばれたパスを返す（キャンセルなら null） */
   chooseLibrary(current?: string): Promise<string | null>
+  /**
+   * アイコンの画像（.svg / .png）をファイル選択ダイアログで選ぶ（#66）。キャンセルなら null。
+   * プロジェクトのフォルダの下なら相対パスにして返す（ライブラリと同じ）
+   */
+  chooseIcon(current?: string): Promise<string | null>
+  /** ユーザーの画像のアイコンを、画面に表示できる data URL にする（#66）。読めなければ失敗する */
+  iconData(icon: string): Promise<string>
 }

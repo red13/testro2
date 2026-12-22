@@ -15,9 +15,9 @@ const utf8 = (s: string) => new TextEncoder().encode(s)
 
 /** ctrl（外部）— gw（テスト対象）— alarm（外部） */
 const system = () => {
-  const ctrl = createDeviceNode({ name: 'ctrl', x: 0, y: 0, color: 'primary', role: 'external' })
-  const gw = createDeviceNode({ name: 'gw', x: 0, y: 0, color: 'accent', role: 'target' })
-  const alarm = createDeviceNode({ name: 'alarm', x: 0, y: 0, color: 'primary', role: 'external' })
+  const ctrl = createDeviceNode({ name: 'ctrl', x: 0, y: 0, role: 'external' })
+  const gw = createDeviceNode({ name: 'gw', x: 0, y: 0, role: 'target' })
+  const alarm = createDeviceNode({ name: 'alarm', x: 0, y: 0, role: 'external' })
   const config: SimConfig = JSON.parse(JSON.stringify({
     nodes: [ctrl, gw, alarm],
     connections: [createConnection(ctrl.id, gw.id), createConnection(gw.id, alarm.id)],
@@ -455,7 +455,7 @@ describe('createSimHandlers().runScenario', () => {
   it('外部のノードのスタブ（#111）も動かす。スタブの応答をシナリオで確かめられる', async () => {
     const { config, sim, ctrl } = setup()
     // ctrl — door（外部・スタブ）を足す
-    const door = createDeviceNode({ name: 'door', x: 0, y: 0, color: 'primary', role: 'external',
+    const door = createDeviceNode({ name: 'door', x: 0, y: 0, role: 'external',
       device: { stub: [{ type: 'reply', when: { text: 'UNLOCK' }, reply: { text: 'UNLOCKED' } }] } })
     config.nodes.push(JSON.parse(JSON.stringify(door)))
     config.connections.push(createConnection(ctrl, door.id))

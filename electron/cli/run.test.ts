@@ -13,8 +13,8 @@ import type { ScenarioRunResult } from '../../src/shared/scenario'
 
 /** ctrl（外部）— gw（テスト対象。ライブラリなしなので何も返さない） */
 const architecture = (): Architecture => {
-  const ctrl = createDeviceNode({ name: 'ctrl', x: 0, y: 0, color: 'primary', role: 'external' })
-  const gw = createDeviceNode({ name: 'gw', x: 0, y: 0, color: 'accent', role: 'target' })
+  const ctrl = createDeviceNode({ name: 'ctrl', x: 0, y: 0, role: 'external' })
+  const gw = createDeviceNode({ name: 'gw', x: 0, y: 0, role: 'target' })
   return { nodes: [ctrl, gw], connections: [createConnection(ctrl.id, gw.id)] }
 }
 

@@ -10,9 +10,9 @@ const text = (b: Uint8Array) => new TextDecoder().decode(b)
 
 /** zone（テスト対象）— door（外部・スタブ）、zone — other（外部） */
 const system = (stub: (ids: { zone: string; other: string }) => StubRule[]) => {
-  const zone = createDeviceNode({ name: 'Zone', x: 0, y: 0, color: 'accent', role: 'target' })
-  const other = createDeviceNode({ name: 'Other', x: 0, y: 0, color: 'primary', role: 'external' })
-  const door = createDeviceNode({ name: 'Door', x: 0, y: 0, color: 'primary', role: 'external',
+  const zone = createDeviceNode({ name: 'Zone', x: 0, y: 0, role: 'target' })
+  const other = createDeviceNode({ name: 'Other', x: 0, y: 0, role: 'external' })
+  const door = createDeviceNode({ name: 'Door', x: 0, y: 0, role: 'external',
     device: { stub: stub({ zone: zone.id, other: other.id }) } })
   const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [zone, door, other], connections: [createConnection(zone.id, door.id), createConnection(zone.id, other.id)] }))
   const engine = new VirtualEngine(config, stubBehaviors(config))
@@ -64,7 +64,7 @@ describe('スタブ：周期送信', () => {
 describe('stubBehaviors', () => {
   it('スタブのない外部のノードと、テスト対象のノードには振る舞いを付けない', () => {
     const s = system(() => [])
-    const config: SimConfig = { nodes: [createDeviceNode({ name: 'T', x: 0, y: 0, color: 'accent', role: 'target' })], connections: [] }
+    const config: SimConfig = { nodes: [createDeviceNode({ name: 'T', x: 0, y: 0, role: 'target' })], connections: [] }
     config.nodes[0].device.stub = [{ type: 'reply', reply: { text: 'x' } }]
     expect(Object.keys(stubBehaviors(config))).toEqual([])
     expect(s.sentByDoor()).toEqual([])
