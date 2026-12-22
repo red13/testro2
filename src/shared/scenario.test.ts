@@ -22,7 +22,7 @@ import {
 } from './scenario'
 
 const node = (id: string, name: string, role: NodeRole): DeviceNode =>
-  ({ id, name, role, x: 0, y: 0, color: 'primary', device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
+  ({ id, name, role, x: 0, y: 0, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
 
 // ctrl（外部）→ gw（テスト対象）→ alarm（外部）。panel（外部）はどこともつながっていない
 const arch = (): Architecture => ({

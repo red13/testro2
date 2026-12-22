@@ -42,6 +42,8 @@ const project: ProjectApi = {
   saveAs: () => ipcRenderer.invoke(PROJECT_CHANNEL.saveAs),
   open: () => ipcRenderer.invoke(PROJECT_CHANNEL.open),
   chooseLibrary: current => ipcRenderer.invoke(PROJECT_CHANNEL.chooseLibrary, current),
+  chooseIcon: current => ipcRenderer.invoke(PROJECT_CHANNEL.chooseIcon, current),
+  iconData: icon => ipcRenderer.invoke(PROJECT_CHANNEL.iconData, icon),
   onChanged: callback => {
     const listener = (_: IpcRendererEvent, snapshot: ProjectSnapshot) => callback(snapshot)
     ipcRenderer.on(PROJECT_CHANNEL.changed, listener)

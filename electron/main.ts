@@ -6,6 +6,7 @@ import { createSimHandlers } from './sim/handlers'
 import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALYTICS_CHANNEL } from './sim/channels'
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
+import { readIconDataUrl } from './project/icons'
 import { defaultGccPath, hostBuildDir } from './host/build'
 import { errorsOf, formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult, readAll } from './project/results'
@@ -192,6 +193,25 @@ ipcMain.handle(PROJECT_CHANNEL.chooseLibrary, async (_, current?: string) => {
   // プロジェクトのフォルダの下なら相対パスで保存する（#80。ほかの PC・CI でも同じ構成で動かすため）
   return chosen && toProjectRelativePath(chosen, projectFile)
 })
+
+// アイコンの画像（#66）。選び方はライブラリと同じ（プロジェクトのフォルダの下なら相対パスにする）
+ipcMain.handle(PROJECT_CHANNEL.chooseIcon, async (_, current?: string) => {
+  const projectFile = project.snapshot().filePath
+  const currentPath = typeof current === 'string' && current
+    ? (projectFile && !path.isAbsolute(current) ? path.resolve(path.dirname(projectFile), current) : current)
+    : ''
+  const options: OpenDialogOptions = {
+    title: 'アイコンの画像を選ぶ（.svg / .png）',
+    defaultPath: currentPath || (projectFile ? path.dirname(projectFile) : app.getPath('pictures')),
+    filters: [{ name: 'アイコンの画像 (*.svg, *.png)', extensions: ['svg', 'png'] }],
+    properties: ['openFile'],
+  }
+  const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  const chosen = result.canceled ? null : result.filePaths[0] ?? null
+  return chosen && toProjectRelativePath(chosen, projectFile)
+})
+
+ipcMain.handle(PROJECT_CHANNEL.iconData, (_, icon: string) => readIconDataUrl(String(icon), project.snapshot().filePath))
 
 // ---- シナリオ（#22） ----
 // プロジェクトファイルと同じフォルダの scenarios/ に置く。ノード名などは現在の構成と照らし合わせて検証する

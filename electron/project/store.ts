@@ -5,7 +5,6 @@ import {
   type Architecture,
   type Connection,
   type DeviceNode,
-  type NodeColor,
   type NodeRole,
   type ProjectSnapshot,
   DEFAULT_NODE_ROLE,
@@ -18,6 +17,7 @@ import {
   NODE_NAME_RULE,
 } from '../../src/shared/model'
 import { readStubRules } from '../../src/shared/stub'
+import { isIconFile } from '../../src/shared/nodeIcons'
 
 /** プロジェクトファイルの形式のバージョン。形式を変えたら上げる */
 export const PROJECT_FILE_VERSION = 1
@@ -25,7 +25,6 @@ export const PROJECT_FILE_VERSION = 1
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = '.testro.json'
 
-const COLORS: readonly NodeColor[] = ['primary', 'secondary', 'accent']
 
 export type ValidationResult =
   | { ok: true; architecture: Architecture }
@@ -67,7 +66,13 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
         'シナリオやライブラリの中で使っている名前も合わせて変えてください）')
     } else if (nodeNames.has(n.name)) errors.push(`ノード名「${n.name}」が重複しています（ノード名は重複しないようにしてください）`)
     if (!isFiniteNumber(n.x) || !isFiniteNumber(n.y)) errors.push(`${at} の位置（x, y）が数値ではありません`)
-    if (!COLORS.includes(n.color as NodeColor)) errors.push(`${at}.color は ${COLORS.join(' / ')} のいずれかです`)
+    // color は #66 でなくした。それより前に保存したファイルの color は、読み込むときに無視する
+    // アイコン（#66）：組み込みの ID か、ユーザーの画像（.svg / .png）のパス。知らない ID は誤りにせず、汎用のアイコンで表示する
+    if (n.icon !== undefined && (typeof n.icon !== 'string' || n.icon.trim() === '')) {
+      errors.push(`${at}.icon は、アイコンの ID か画像（.svg / .png）のパスです`)
+    } else if (typeof n.icon === 'string' && /[\\/.]/.test(n.icon) && !isIconFile(n.icon)) {
+      errors.push(`${at}.icon の画像は .svg か .png です（${n.icon}）`)
+    }
     // role は #34 で追加した項目。書いていない（それより前に保存した）ファイルはテスト対象として扱う
     if (n.role !== undefined && !NODE_ROLES.includes(n.role as NodeRole)) {
       errors.push(`${at}.role は ${NODE_ROLES.join(' / ')} のいずれかです`)
@@ -101,7 +106,7 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
       role: (n.role as NodeRole | undefined) ?? DEFAULT_NODE_ROLE,
       x: n.x as number,
       y: n.y as number,
-      color: n.color as NodeColor,
+      ...(typeof n.icon === 'string' ? { icon: n.icon } : {}),
       device: {
         kind: device.kind as string,
         host: device.host as string,

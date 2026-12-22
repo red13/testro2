@@ -3,6 +3,8 @@ import { ref, computed, reactive } from 'vue'
 import { type DeviceNode, type NodeEdit, type NodeRole, type StubRule, isValidNodeName, NODE_NAME_RULE, NODE_ROLES, NODE_ROLE_LABEL } from '../shared/model'
 import { formToRule, ruleToForm, type StubRowForm } from '../shared/stub'
 import StubEditor from './StubEditor.vue'
+import { BUILTIN_ICONS, DEFAULT_ICON, isIconFile } from '../shared/nodeIcons'
+import { iconError, iconUrl, reloadIcon } from '../state/icons'
 
 /**
  * otherNames: ほかのノードの名前（名前の重複を防ぐため）
@@ -21,6 +23,26 @@ const library = ref(props.node.device.library?.path ?? '')
 /** 起動時にデバッガを待つ（#69） */
 const waitDebugger = ref(props.node.device.library?.waitDebugger === true)
 const libraryError = ref('')
+/** アイコン（#66）。組み込みの ID か、ユーザーの画像のパス */
+const icon = ref(props.node.icon ?? DEFAULT_ICON)
+const iconChooseError = ref('')
+const chooseIcon = async () => {
+  iconChooseError.value = ''
+  const p = typeof window !== 'undefined' ? window.project : undefined
+  if (!p) {
+    iconChooseError.value = 'ファイルの選択は Electron アプリとして起動したときだけ使えます'
+    return
+  }
+  try {
+    const chosen = await p.chooseIcon(isIconFile(icon.value) ? icon.value : undefined)
+    if (chosen) {
+      reloadIcon(chosen)
+      icon.value = chosen
+    }
+  } catch (err) {
+    iconChooseError.value = err instanceof Error ? err.message : String(err)
+  }
+}
 /** スタブ（#111）。外部のノードだけ。フォームの行（入力欄の文字列のまま）で編集する */
 const stubRows = reactive<StubRowForm[]>((props.node.device.stub ?? []).map(ruleToForm))
 const peerIds = computed(() => new Set(props.peers.map(p => p.id)))
@@ -68,6 +90,8 @@ const save = () => {
   emit('save', {
     name: name.value.trim(),
     role: role.value,
+    // 汎用のアイコンは書かない（省略と同じ）
+    ...(icon.value !== DEFAULT_ICON ? { icon: icon.value } : {}),
     device: {
       kind: kind.value.trim(),
       host: host.value.trim(),
@@ -118,6 +142,24 @@ const save = () => {
       <p v-if="role === 'target' && library && waitDebugger" class="role-hint">
         Start すると、通信ログに出る PID に gdb でアタッチ（gdb -p &lt;PID&gt;）して continue するまで、このノードは動き始めません。testro2_init にもブレークポイントを置けます。10 分以内にアタッチしないと、Start は失敗として終わります。コマンドラインからの実行では待ちません
       </p>
+      <div class="icon-row">
+        <span>アイコン</span>
+        <div class="icon-choices">
+          <button v-for="i in BUILTIN_ICONS" :key="i.id" type="button" class="icon-choice"
+                  :class="{ selected: icon === i.id }" :title="i.label" @click="icon = i.id">
+            <img :src="iconUrl(i.id)" :alt="i.label" />
+          </button>
+          <button type="button" class="icon-choice icon-file" :class="{ selected: isIconFile(icon) }"
+                  title="画像（.svg / .png）を選ぶ" @click="chooseIcon">
+            <img v-if="isIconFile(icon)" :src="iconUrl(icon)" alt="" />
+            <span v-else>画像…</span>
+          </button>
+        </div>
+      </div>
+      <p v-if="isIconFile(icon)" class="role-hint">
+        {{ icon }}<template v-if="iconError(icon)"><br /><span class="error-text">{{ iconError(icon) }}</span></template>
+      </p>
+      <p v-if="iconChooseError" class="role-hint error-text">{{ iconChooseError }}</p>
       <label>
         <span>kind</span>
         <input v-model="kind" placeholder="例: ECU, Sensor, Stub" />
@@ -169,6 +211,58 @@ const save = () => {
   color: var(--text-main);
   max-height: 90vh;
   overflow-y: auto;
+}
+
+/* アイコン（#66） */
+.icon-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.icon-row > span {
+  width: 72px;
+  flex: none;
+  padding-top: 8px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.icon-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.icon-choice {
+  width: 36px;
+  height: 36px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-choice img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.icon-choice.selected {
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.icon-file {
+  width: auto;
+  min-width: 36px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
 }
 
 /* 外部のノードは、スタブの欄があるので広くする（#111） */

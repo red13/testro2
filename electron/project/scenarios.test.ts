@@ -16,7 +16,7 @@ import {
 } from './scenarios'
 
 const node = (id: string, name: string, role: NodeRole): DeviceNode =>
-  ({ id, name, role, x: 0, y: 0, color: 'primary', device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
+  ({ id, name, role, x: 0, y: 0, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
 
 const arch = (): Architecture => ({
   nodes: [node('c', 'ctrl', 'external'), node('g', 'gw', 'target'), node('a', 'alarm', 'external')],
