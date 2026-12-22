@@ -234,8 +234,8 @@ suite('デバイスホスト', () => {
 suite('ライブラリを紐付けた構成のシミュレーション', () => {
   /** 外部の Ext と、ライブラリを紐付けたテスト対象の Echo を内部キューでつなぐ */
   const config = (lib: string, transport: 'queue' | 'tcp' = 'queue') => {
-    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, color: 'primary', role: 'external' })
-    const echo = createDeviceNode({ name: 'Echo', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, role: 'external' })
+    const echo = createDeviceNode({ name: 'Echo', x: 0, y: 0, role: 'target', device: { library: { path: lib } } })
     const c = createConnection(ext.id, echo.id, transport)
     return { config: JSON.parse(JSON.stringify({ nodes: [ext, echo], connections: [c] })) as SimConfig, c }
   }
@@ -370,9 +370,9 @@ suite('ライブラリを紐付けた構成のシミュレーション', () => {
 suite('周期送信・タイマー（#33）', () => {
   /** 外部の Ext・Other と、ライブラリを紐付けたテスト対象の Dev。Dev からは Ext・Other へ、Ext からは Dev へつなぐ */
   const config = (lib: string): SimConfig => {
-    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, color: 'primary', role: 'external' })
-    const other = createDeviceNode({ name: 'Other', x: 0, y: 0, color: 'primary', role: 'external' })
-    const dev = createDeviceNode({ name: 'Dev', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, role: 'external' })
+    const other = createDeviceNode({ name: 'Other', x: 0, y: 0, role: 'external' })
+    const dev = createDeviceNode({ name: 'Dev', x: 0, y: 0, role: 'target', device: { library: { path: lib } } })
     return JSON.parse(JSON.stringify({
       nodes: [ext, other, dev],
       connections: [createConnection(ext.id, dev.id), createConnection(dev.id, other.id)],
@@ -387,9 +387,9 @@ suite('周期送信・タイマー（#33）', () => {
     const lib = path.join(covDir, 'libecho.a')
     execFileSync(ar, ['rcs', lib, obj])
 
-    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, color: 'primary', role: 'external' })
-    const a = createDeviceNode({ name: 'A', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
-    const b = createDeviceNode({ name: 'B', x: 0, y: 0, color: 'accent', role: 'target', device: { library: { path: lib } } })
+    const ext = createDeviceNode({ name: 'Ext', x: 0, y: 0, role: 'external' })
+    const a = createDeviceNode({ name: 'A', x: 0, y: 0, role: 'target', device: { library: { path: lib } } })
+    const b = createDeviceNode({ name: 'B', x: 0, y: 0, role: 'target', device: { library: { path: lib } } })
     const cfg: SimConfig = JSON.parse(JSON.stringify({ nodes: [ext, a, b], connections: [createConnection(ext.id, a.id), createConnection(ext.id, b.id)] }))
     const warnings: string[] = []
     const libs = await startLibraryNodes(cfg, { gcc, buildDir: fs.mkdtempSync(path.join(os.tmpdir(), 'testro2-covb-')), coverage: true },

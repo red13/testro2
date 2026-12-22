@@ -7,7 +7,7 @@ import { createConnection, createDeviceNode, type DeviceNode } from '../../src/s
 // 実際に 127.0.0.1 で TCP の待ち受け・接続を行うテスト
 
 const device = (name: string, port = 0): DeviceNode =>
-  createDeviceNode({ name, x: 0, y: 0, color: 'primary', device: { port } })
+  createDeviceNode({ name, x: 0, y: 0, device: { port } })
 
 /** 条件が満たされるまで待つ（TCP の受信は非同期のため） */
 const waitFor = async (check: () => boolean, timeoutMs = 3000) => {

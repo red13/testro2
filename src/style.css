@@ -106,11 +106,3 @@ body {
   -webkit-text-fill-color: transparent;
   letter-spacing: -0.5px;
 }
-
-.dashboard-card {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  padding: 24px;
-  backdrop-filter: blur(8px);
-}

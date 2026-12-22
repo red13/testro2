@@ -22,8 +22,8 @@ const readLines = (file: string) =>
 
 /** 2台構成（TCP）。preload と同じく JSON 経由のプレーンなオブジェクトにして渡す */
 const twoDevices = () => {
-  const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0, color: 'primary' })
-  const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0, color: 'accent', device: { kind: 'ECU' } })
+  const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0 })
+  const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0, device: { kind: 'ECU' } })
   const c1 = createConnection(d1.id, d2.id, 'tcp')
   const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [d1, d2], connections: [c1] }))
   return { config, c1 }
@@ -147,8 +147,8 @@ describe('内部キュー方式（仮想時間）', () => {
 
   /** 2台構成（内部キュー） */
   const queueDevices = () => {
-    const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0, color: 'primary' })
-    const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0, color: 'accent' })
+    const d1 = createDeviceNode({ name: 'Device1', x: 0, y: 0 })
+    const d2 = createDeviceNode({ name: 'Device2', x: 0, y: 0 })
     const c1 = createConnection(d1.id, d2.id)
     const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [d1, d2], connections: [c1] }))
     return { config, c1 }

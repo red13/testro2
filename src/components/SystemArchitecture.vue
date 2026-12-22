@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
-  type NodeColor,
   type NodeEdit,
   type LinkState,
   type Transport,
@@ -23,6 +22,7 @@ import {
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import { scenarioRun } from '../state/scenarioRun'
 import NodeEditDialog from './NodeEditDialog.vue'
+import { iconError, iconUrl } from '../state/icons'
 import SendDataPanel from './SendDataPanel.vue'
 import CommLogPanel from './CommLogPanel.vue'
 import { commLog } from '../state/commLog'
@@ -107,10 +107,18 @@ const saveNodeEdit = (edit: NodeEdit) => {
   if (target) {
     target.name = edit.name
     target.role = edit.role
+    if (edit.icon) target.icon = edit.icon
+    else delete target.icon
     target.device = edit.device
     void commitArchitecture()
   }
   editingNodeId.value = null
+}
+
+/** ノードとつながっているノード（名前の順。スタブの送信元・宛先に選べる。#111） */
+const peersOf = (id: string) => {
+  const ids = new Set(connections.value.flatMap(c => (c.from === id ? [c.to] : c.to === id ? [c.from] : [])))
+  return nodes.value.filter(n => ids.has(n.id)).map(n => ({ id: n.id, name: n.name })).sort((a, b) => a.name.localeCompare(b.name))
 }
 
 /** パスの最後の部分（ファイル名） */
@@ -164,14 +172,10 @@ const handleMenuAction = (action: string) => {
 
 const addNode = () => {
   if (locked.value) return
-  const colors: NodeColor[] = ['primary', 'secondary', 'accent']
-  const color = colors[Math.floor(Math.random() * colors.length)]
-
   nodes.value.push(createDeviceNode({
-    name: uniqueNodeName('New Node', nodes.value.map(n => n.name)),
+    name: uniqueNodeName('NewNode', nodes.value.map(n => n.name)),
     x: Math.round(100 + Math.random() * 200),
     y: Math.round(100 + Math.random() * 200),
-    color,
   }))
   void commitArchitecture()
 }
@@ -366,16 +370,17 @@ const getActiveLine = () => {
 
       <div v-for="node in nodes" :key="node.id"
            class="node"
-           :class="['node-' + node.color, { dragging: draggingNode === node.id, connecting: connectingFrom === node.id, external: node.role === 'external' }]"
+           :class="[{ dragging: draggingNode === node.id, connecting: connectingFrom === node.id, external: node.role === 'external' }]"
            :style="{ left: node.x + 'px', top: node.y + 'px' }"
            @mousedown.left="startDrag(node.id, $event)"
            @click.stop="onNodeClick(node.id)"
            @contextmenu.prevent.stop="openNodeContextMenu(node.id, $event)">
-        <div class="node-indicator"></div>
+        <!-- アイコン（#66）。ユーザーの画像が読めないときは汎用のアイコンを出し、理由をマウスを乗せると出す -->
+        <img class="node-icon" :src="iconUrl(node.icon)" alt="" draggable="false" :title="iconError(node.icon) ?? ''" />
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="node.role === 'external' && node.device.stub?.length"> · スタブ {{ node.device.stub.length }} 件</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
           <!-- デバイスホストのプロセス ID（#68。gdb -p でアタッチするため）。実行中だけ -->
           <span v-if="locked && simulation.hosts[node.id]" class="node-pid" :title="simulation.hosts[node.id].exe">
@@ -429,6 +434,7 @@ const getActiveLine = () => {
                     :key="editingNode.id"
                     :node="editingNode"
                     :other-names="nodes.filter(n => n.id !== editingNode!.id).map(n => n.name)"
+                    :peers="peersOf(editingNode.id)"
                     @save="saveNodeEdit"
                     @cancel="editingNodeId = null" />
   </div>
@@ -678,9 +684,6 @@ line.link-line:hover {
   border-color: rgba(255,255,255,0.3);
 }
 
-.node-primary .node-indicator { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
-.node-secondary .node-indicator { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; }
-.node-accent .node-indicator { background: #10b981; box-shadow: 0 0 8px #10b981; }
 
 /* 外部のノード（システムの境界の外側）は枠を点線にする */
 .node.external {
@@ -711,11 +714,13 @@ line.link-line:hover {
   font-family: ui-monospace, monospace;
 }
 
-.node-indicator {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
+.node-icon {
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
 }
 
 .context-menu {

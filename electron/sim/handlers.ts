@@ -8,6 +8,7 @@ import { LogWriter } from './logWriter'
 import { libraryTargets, startLibraryNodes, type LibraryNodes, type LibraryOptions } from '../host/libraryNodes'
 import { defaultGccPath } from '../host/build'
 import { VirtualEngine } from '../engine/engine'
+import { stubBehaviors, stubNodes } from '../engine/stub'
 import { runScenario } from './scenarioRunner'
 import type { Scenario, ScenarioRunResult } from '../../src/shared/scenario'
 
@@ -120,6 +121,11 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
         log = null
         throw new Error('ライブラリを紐付けた構成は、内部キュー方式でだけ動かせます。コネクションを内部キューにしてください')
       }
+      if (nextMode === 'tcp' && stubNodes(config).length > 0) {
+        log?.close()
+        log = null
+        throw new Error('スタブを設定した構成は、内部キュー方式でだけ動かせます。コネクションを内部キューにしてください')
+      }
 
       if (nextMode === 'virtual') {
         try {
@@ -134,7 +140,8 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
           throw err
         }
         mode = 'virtual'
-        await runner.start(config, libraries.behaviors)
+        // 外部のノードのスタブ（#111）も、ライブラリと同じくエンジンの振る舞いとして動かす
+        await runner.start(config, { ...stubBehaviors(config), ...libraries.behaviors })
         return { mode, ports: {}, logFile: log?.filePath ?? null }
       }
 
@@ -191,7 +198,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
           onProgress?.(result)
           return result
         }
-        engine = new VirtualEngine(config, nodes.behaviors)
+        engine = new VirtualEngine(config, { ...stubBehaviors(config), ...nodes.behaviors })
         engine.on('event', emit)
         for (const c of config.connections) emit({ type: 'linkState', at: now(), vt: 0, connectionId: c.id, state: 'open' })
         const result = await runScenario(engine, config, scenario, {

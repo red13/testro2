@@ -9,7 +9,7 @@ import type { SimConfig, SimEvent } from '../../src/shared/model'
 // 仮想時間の実行エンジン（#31）。同じ構成・同じ振る舞いなら毎回同じ順序・同じ結果になることを守る
 
 const node = (id: string, name: string) =>
-  ({ id, name, role: 'target' as const, x: 0, y: 0, color: 'primary' as const, device: { kind: 'Device', host: '127.0.0.1', port: 0 } })
+  ({ id, name, role: 'target' as const, x: 0, y: 0, device: { kind: 'Device', host: '127.0.0.1', port: 0 } })
 const conn = (id: string, from: string, to: string) => ({ id, from, to, transport: 'tcp' as const })
 const enc = (s: string) => new TextEncoder().encode(s)
 const dec = (b: Uint8Array) => new TextDecoder().decode(b)

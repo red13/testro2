@@ -6,7 +6,7 @@ import { ProjectStore, parseProjectFile, resolveLibraryPaths, serializeProject, 
 import type { Architecture, ProjectSnapshot } from '../../src/shared/model'
 
 const node = (id: string, name: string, x = 0, y = 0) =>
-  ({ id, name, role: 'target' as const, x, y, color: 'primary' as const, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
+  ({ id, name, role: 'target' as const, x, y, device: { kind: 'ECU', host: '127.0.0.1', port: 0 } })
 const conn = (id: string, from: string, to: string) => ({ id, from, to, transport: 'tcp' as const })
 
 const sample = (): Architecture => ({
@@ -40,8 +40,12 @@ describe('validateArchitecture', () => {
     const bad = (patch: Record<string, unknown>) => ({ nodes: [{ ...node('a', 'A'), ...patch }], connections: [] })
     expect(firstError(bad({ id: '' }))).toMatch(/id がありません/)
     expect(firstError(bad({ name: ' ' }))).toMatch(/name がありません/)
+    // ノード名は英数字と - _ だけ（#114）。読み込めないエラーにして、変え方を示す
+    expect(firstError(bad({ name: 'Zone Front' }))).toMatch(/ノード名「Zone Front」は使えません。ノード名に使えるのは、英数字と - _ だけです（プロジェクトファイルの nodes\[0\]\.name を変えてください/)
+    expect(firstError(bad({ name: '前方' }))).toMatch(/は使えません/)
     expect(firstError(bad({ x: 'left' }))).toMatch(/位置/)
-    expect(firstError(bad({ color: 'red' }))).toMatch(/color/)
+    expect(firstError(bad({ icon: 3 }))).toMatch(/icon は、アイコンの ID か画像/)
+    expect(firstError(bad({ icon: 'icons/door.jpg' }))).toMatch(/icon の画像は \.svg か \.png です/)
     expect(firstError(bad({ device: undefined }))).toMatch(/device がありません/)
     expect(firstError(bad({ device: { kind: 'ECU', host: '127.0.0.1', port: 70000 } }))).toMatch(/port は 0〜65535/)
     expect(firstError({ nodes: [node('a', 'A'), node('a', 'B')], connections: [] })).toMatch(/重複/)
@@ -96,6 +100,18 @@ describe('ノードの役割（テスト対象 / 外部）', () => {
     expect(parseProjectFile(JSON.stringify(old)).nodes[0].role).toBe('target')
   })
 
+  it('アイコン（#66）を保存・読み込みできる。color（#66 より前）は読み込むときに無視する。知らない ID は誤りにしない', () => {
+    const file = { version: 1, nodes: [
+      { ...node('a', 'A'), icon: 'gateway', color: 'accent' },
+      { ...node('b', 'B'), icon: 'icons/door.svg' },
+      { ...node('c', 'C'), icon: 'no-such-icon' },
+      node('d', 'D'),
+    ], connections: [] }
+    const nodes = parseProjectFile(serializeProject(parseProjectFile(JSON.stringify(file)))).nodes
+    expect(nodes.map(n => n.icon)).toEqual(['gateway', 'icons/door.svg', 'no-such-icon', undefined])
+    expect(nodes.every(n => !('color' in n))).toBe(true)
+  })
+
   it('既定の構成（ゾーン型）では、CGW とゾーン ECU がテスト対象、それ以外が外部（#64）', () => {
     const roles = new ProjectStore().getArchitecture().nodes.map(n => `${n.name}:${n.role}`)
     expect(roles).toEqual([
@@ -148,6 +164,21 @@ describe('ライブラリの紐付け', () => {
     // 相対パスを解決しても、設定は残る
     const resolved = resolveLibraryPaths((on as { architecture: Architecture }).architecture, path.join(os.tmpdir(), 'p.testro.json'))
     expect(resolved.nodes[0].device.library).toEqual({ path: path.join(os.tmpdir(), 'lib', 'a.a'), waitDebugger: true })
+  })
+
+  it('スタブ（#111）を保存・読み込みできる。外部のノードだけ。消したノードを指すルールは取り除く', () => {
+    const ext = (stub: unknown, role = 'external') => ({
+      nodes: [{ ...node('a', 'A'), role, device: { kind: 'Sensor', host: '127.0.0.1', port: 0, stub } }, node('b', 'B')],
+      connections: [],
+    })
+    const stub = [
+      { type: 'reply', from: 'b', when: { json: { cmd: 'unlock' } }, reply: { json: { status: 'unlocked' } } },
+      { type: 'every', periodMs: 100, to: 'gone', send: { text: 'off' } },
+    ]
+    const ok = validateArchitecture(ext(stub))
+    expect(ok.ok && parseProjectFile(serializeProject(ok.architecture)).nodes[0].device.stub).toEqual([stub[0]])
+    expect(firstError(ext(stub, 'target'))).toMatch(/device\.stub は外部のノードにだけ設定できます/)
+    expect(firstError(ext([{ type: 'every', periodMs: -1, to: 'b', send: { text: 'x' } }]))).toMatch(/nodes\[0\]\.device\.stub\[0\]\.periodMs は 1 以上の整数/)
   })
 
   it('ライブラリを指定していないノードには library が付かない', () => {

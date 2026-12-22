@@ -23,6 +23,8 @@ export const PROJECT_CHANNEL = {
   open: 'project:open',
   changed: 'project:changed',
   chooseLibrary: 'project:chooseLibrary',
+  chooseIcon: 'project:chooseIcon',
+  iconData: 'project:iconData',
 } as const
 
 export const SCENARIO_CHANNEL = {
