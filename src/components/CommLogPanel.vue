@@ -56,6 +56,7 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
   error: 'ERR',
   output: 'OUT',
   host: 'HOST',
+  fault: 'FAULT',
 }
 </script>
 
@@ -219,4 +220,5 @@ const KIND_LABEL: Record<LogEntry['kind'], string> = {
 .kind-output .col-kind { color: #facc15; }
 .kind-output .message { white-space: pre; }
 .kind-host .col-kind { color: #c084fc; }
+.kind-fault .col-kind, .kind-fault .message { color: #fb923c; }
 </style>

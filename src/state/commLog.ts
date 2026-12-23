@@ -6,7 +6,7 @@ import { onSimEvent } from './simulation'
 export type LogEntry = {
   id: number
   at: number
-  kind: 'sent' | 'received' | 'linkState' | 'error' | 'output' | 'host'
+  kind: 'sent' | 'received' | 'linkState' | 'error' | 'output' | 'host' | 'fault'
   /** 送信元・送信先の表示名（記録した時点の名前） */
   fromName: string
   toName: string
@@ -56,6 +56,11 @@ const toEntry = (e: SimEvent): Omit<LogEntry, 'id'> => {
       return { at: e.at, kind: 'host', fromName: nodeName(e.nodeId), toName: '', connectionId: null, bytes: null, message: e.waiting
         ? `PID ${e.pid}  ${e.exe}  デバッガのアタッチ待ち（gdb -p ${e.pid} でアタッチして continue すると動き始めます）`
         : `PID ${e.pid}  ${e.exe}` }
+    case 'fault': {
+      // 故障の注入（#124）。コネクションの故障は両端を、ノードの故障はノード名を出す
+      const ends = e.connectionId ? connectionEnds(e.connectionId) : { from: '', to: '' }
+      return { at: e.at, kind: 'fault', fromName: e.nodeId ? nodeName(e.nodeId) : ends.from, toName: e.nodeId ? '' : ends.to, connectionId: e.connectionId ?? null, bytes: null, message: e.message }
+    }
   }
 }
 
