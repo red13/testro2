@@ -238,6 +238,8 @@ export type SimEvent = (
   | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
   | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
   | { type: 'error'; at: number; nodeId?: string; message: string }
+  /** 故障の注入（#124）で、データを捨てた・化かした・ノードを止めたなど */
+  | { type: 'fault'; at: number; nodeId?: string; connectionId?: string; message: string }
   /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
   | { type: 'output'; at: number; nodeId: string; text: string }
   /**

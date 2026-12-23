@@ -387,3 +387,57 @@ describe('defaultRangeMs（#43）', () => {
     expect(defaultRangeMs(null)).toBe(1000)
   })
 })
+
+describe('故障の注入（#124）', () => {
+  const run = (steps: unknown[]) => validateScenario({ ...example(), given: [], when: steps, then: [{ expect: { to: 'ctrl' } }] }, arch())
+  const errs = (step: unknown) => errorsOf(run([step]).issues).map(i => i.message)
+
+  it('コネクションとノードの故障、回復を読む', () => {
+    const { scenario, issues } = run([
+      { fault: { connection: ['gw', 'ctrl'], drop: 'all' } },
+      { fault: { connection: ['ctrl', 'gw'], drop: 2 } },
+      { fault: { connection: ['gw', 'alarm'], corrupt: 1 } },
+      { fault: { connection: ['gw', 'alarm'], delay: '2s' } },
+      { fault: { node: 'gw', stop: true } },
+      { recover: { connection: ['alarm', 'gw'] } },
+      { recover: { node: 'gw' } },
+      { recover: {} },
+    ])
+    expect(issues).toEqual([])
+    expect(scenario!.when).toEqual([
+      { op: 'fault', connection: ['gw', 'ctrl'], drop: 'all' },
+      { op: 'fault', connection: ['ctrl', 'gw'], drop: 2 },
+      { op: 'fault', connection: ['gw', 'alarm'], corrupt: 1 },
+      { op: 'fault', connection: ['gw', 'alarm'], delayMs: 2000 },
+      { op: 'fault', node: 'gw', stop: true },
+      { op: 'recover', connection: ['alarm', 'gw'] },
+      { op: 'recover', node: 'gw' },
+      { op: 'recover' },
+    ])
+    expect(scenario!.when.map(describeStep)).toEqual([
+      'fault gw — ctrl 欠落（すべて）', 'fault ctrl — gw 欠落（次の 2 件）', 'fault gw — alarm 化け（次の 1 件）',
+      'fault gw — alarm 遅延 +2000ms', 'fault gw 停止', 'recover alarm — gw', 'recover gw', 'recover すべて',
+    ])
+  })
+
+  it('書き方の誤りを見つける', () => {
+    expect(errs({ fault: { drop: 'all' } })).toEqual(['fault には connection（コネクションの両端）か node（ノード）を書いてください'])
+    expect(errs({ fault: { connection: ['gw'], drop: 'all' } })).toEqual(['connection には、コネクションの両端のノード名を2つ書いてください（例 connection: [CGW, ZoneRear]）'])
+    expect(errs({ fault: { connection: ['ctrl', 'alarm'], drop: 'all' } })).toEqual(['ノード「ctrl」と「alarm」の間にコネクションがありません'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'] } })).toEqual(['fault には、起こす故障を1つ書いてください（コネクションは drop / corrupt / delay、ノードは stop）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], drop: 'all', corrupt: 1 } })).toEqual(['fault に書ける故障は1つだけです（drop, corrupt があります。複数の故障は fault を分けて書いてください）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], drop: 0 } })).toEqual(['drop は all（解くまですべて）か、1 以上の整数（次の N 件）で書いてください'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], delay: '3 cycles' } })).toEqual(['delay「3 cycles」が読めません（例 50ms / 2s）'])
+    expect(errs({ fault: { node: 'gw', drop: 'all' } })).toEqual(['ノードに起こせる故障は stop だけです（drop はコネクションに書きます）'])
+    expect(errs({ fault: { node: 'gw', stop: false } })).toEqual(['stop は true で書いてください（再開は recover で行います）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], stop: true } })).toEqual(['stop はノードに起こす故障です（node: ノード名 と一緒に書いてください）'])
+    expect(errs({ recover: { node: 'nobody' } })).toEqual(['node: ノード「nobody」がプロジェクトにありません'])
+  })
+
+  it('故障・回復のステップは、expect_none の書く順番の注意（#92）に影響しない', () => {
+    const { issues } = validateScenario({ ...example(), given: [],
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'x' } }],
+      then: [{ expect_none: { to: 'alarm' } }, { fault: { node: 'gw', stop: true } }, { expect: { to: 'ctrl' } }] }, arch())
+    expect(issues).toEqual([])
+  })
+})

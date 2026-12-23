@@ -93,6 +93,14 @@ export class LogWriter {
       case 'host':
         this.line({ ...time, type: 'host', node: this.name(e.nodeId), pid: e.pid, exe: e.exe, ...(e.waiting ? { waiting: true } : {}) })
         break
+      case 'fault':
+        this.line({
+          ...time, type: 'fault',
+          ...(e.nodeId ? { node: this.name(e.nodeId) } : {}),
+          ...(e.connectionId ? { connection: e.connectionId } : {}),
+          message: e.message,
+        })
+        break
     }
   }
 

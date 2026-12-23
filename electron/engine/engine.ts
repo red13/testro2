@@ -60,6 +60,12 @@ type EngineEvents = {
   settled: [{ time: VirtualTime }]
 }
 
+/**
+ * コネクションの故障（#124）。シナリオの fault で起こす。
+ * drop：捨てる（'all' は解くまですべて、数は次の N 件）。corrupt：化かす（同じ）。delayMs：遅延に足す
+ */
+export type ConnectionFault = { drop?: 'all' | number; corrupt?: 'all' | number; delayMs?: number }
+
 type Scheduled = {
   at: VirtualTime
   /** 予約した順番。同じ時刻のイベントはこの順に処理する */
@@ -98,6 +104,10 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
   private readonly maxEventsPerInstant: number
   /** 動いている周期タイマー（every）と、その周期。シナリオの判定範囲（cycles）の基準に使う */
   private readonly timers = new Map<object, VirtualTime>()
+  /** コネクションID → 故障（#124） */
+  private readonly faults = new Map<string, ConnectionFault>()
+  /** 止めているノード（#124）。受信・タイマー・開始処理を呼ばず、届いたデータは捨てる */
+  private readonly stopped = new Set<string>()
 
   constructor(
     config: SimConfig,
@@ -162,6 +172,46 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
   inject(from: string, to: string, bytes: Uint8Array): void {
     if (!this.started) this.start()
     this.send(from, to, bytes)
+  }
+
+  /**
+   * ノード a と b の間のコネクションに故障を起こす（#124）。前の故障に重ねる（同じ種類は置き換える）。
+   * コネクションがなければエラー
+   */
+  setConnectionFault(a: string, b: string, fault: ConnectionFault): void {
+    const connection = this.findConnection(a, b)
+    if (!connection) throw new Error(`${this.name(a)} と ${this.name(b)} の間にコネクションがありません`)
+    this.faults.set(connection.id, { ...this.faults.get(connection.id), ...fault })
+  }
+
+  /** ノードを止める・再開する（#124）。止めている間の状態（変数・タイマー）はそのまま残る */
+  setNodeStopped(nodeId: string, stopped: boolean): void {
+    if (stopped) this.stopped.add(nodeId)
+    else this.stopped.delete(nodeId)
+  }
+
+  /** 故障を解く（#124）。指定がなければすべて */
+  clearFaults(target: { between?: [string, string]; node?: string } = {}): void {
+    if (target.between) {
+      const connection = this.findConnection(...target.between)
+      if (connection) this.faults.delete(connection.id)
+    }
+    if (target.node) this.stopped.delete(target.node)
+    if (!target.between && !target.node) {
+      this.faults.clear()
+      this.stopped.clear()
+    }
+  }
+
+  /** 故障の「次の N 件」を1つ使う。使ったら true */
+  private take(fault: ConnectionFault, key: 'drop' | 'corrupt'): boolean {
+    const v = fault[key]
+    if (v === 'all') return true
+    if (typeof v === 'number' && v > 0) {
+      fault[key] = v - 1
+      return true
+    }
+    return false
   }
 
   /** 各ノードの start を、仮想時間 0 のイベントとして構成のノード順に予約する */
@@ -257,15 +307,37 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
       this.emitEvent({ type: 'error', nodeId: from, message: `${this.name(from)} から ${this.name(to)} へのコネクションがありません` })
       return
     }
+    if (this.stopped.has(from)) {
+      this.emitEvent({ type: 'fault', nodeId: from, connectionId: connection.id, message: `${this.name(from)} は止まっているので送れません` })
+      return
+    }
     // 送信後に呼び出し元がバッファを書き換えても影響しないよう、コピーして運ぶ
     const copy = new Uint8Array(bytes)
     this.emitEvent({ type: 'sent', connectionId: connection.id, from, to, bytes: copy })
-    // コネクションの遅延（#125）の分だけ後に届ける。同じコネクションで続けて送ったものは、送った順に届く
-    this.schedule(this.current + (connection.delayMs ?? 0), () => {
-      this.emitEvent({ type: 'received', connectionId: connection.id, from, to, bytes: copy })
+    // 故障（#124）：捨てる・化かす・遅延を足す
+    const fault = this.faults.get(connection.id)
+    const route = `${this.name(from)} → ${this.name(to)}`
+    if (fault && this.take(fault, 'drop')) {
+      this.emitEvent({ type: 'fault', connectionId: connection.id, message: `欠落：${route} のデータを捨てました` })
+      return
+    }
+    // 化けたデータは別に作る（送信のイベントには、送ったときのデータを残す）
+    let delivered = copy
+    if (fault && copy.length > 0 && this.take(fault, 'corrupt')) {
+      delivered = new Uint8Array(copy)
+      delivered[0] ^= 0x01
+      this.emitEvent({ type: 'fault', connectionId: connection.id, message: `化け：${route} のデータの 1 バイト目の最下位ビットを反転しました` })
+    }
+    // コネクションの遅延（#125）と故障の遅延の分だけ後に届ける。同じコネクションで続けて送ったものは、送った順に届く
+    this.schedule(this.current + (connection.delayMs ?? 0) + (fault?.delayMs ?? 0), () => {
+      if (this.stopped.has(to)) {
+        this.emitEvent({ type: 'fault', nodeId: to, connectionId: connection.id, message: `停止中の ${this.name(to)} に届いたデータを捨てました（${route}）` })
+        return
+      }
+      this.emitEvent({ type: 'received', connectionId: connection.id, from, to, bytes: delivered })
       const behavior = this.behaviors[to]
       if (behavior?.receive) {
-        return this.call(to, () => behavior.receive!(this.context(to), { from, bytes: new Uint8Array(copy) }))
+        return this.call(to, () => behavior.receive!(this.context(to), { from, bytes: new Uint8Array(delivered) }))
       }
     })
   }
@@ -278,6 +350,8 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
 
   /** 振る舞いの中で起きた例外は、エラーとして通知して実行を続ける。Promise なら終わるまで待つ */
   private async call(nodeId: string, fn: () => void | Promise<void>) {
+    // 止めているノード（#124）の処理（タイマー・開始処理）は呼ばない
+    if (this.stopped.has(nodeId)) return
     try {
       await fn()
     } catch (err) {
