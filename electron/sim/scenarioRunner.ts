@@ -30,6 +30,7 @@ import type { VirtualEngine, VirtualTime } from '../engine/engine'
 //   前のステップで使った受信の次から順に見て、条件に合うものを探す（書いた順に来ること）
 // - expect_none は、判定の範囲の終わりまで時刻を進め、条件に合う受信が届かなければ成功
 // - unordered（順不同グループ）は、中の expect がすべて範囲内に届けば成功（届く順番は問わない）
+// - fault は故障を起こし（#124）、recover で解く。どちらも時刻は進めない
 // - 判定の範囲は within（仮想時間）・until（区切りの受信まで）・省略（既定の範囲）のどれか
 // - 1つでも失敗したら、残りのステップは実行しない
 //
@@ -282,6 +283,24 @@ export const runScenario = async (
         engine.inject(nodeId(step.from), nodeId(step.to), encodeData(step.data))
         // その時刻の処理（応答など）が終わるまで進める
         await engine.runUntil(engine.now)
+        r.status = 'passed'
+      } else if (step.op === 'fault') {
+        // 故障を起こす（#124）。時刻は進めない（次のステップから効く）
+        if (step.connection) {
+          engine.setConnectionFault(nodeId(step.connection[0]), nodeId(step.connection[1]), {
+            ...(step.drop !== undefined ? { drop: step.drop } : {}),
+            ...(step.corrupt !== undefined ? { corrupt: step.corrupt } : {}),
+            ...(step.delayMs !== undefined ? { delayMs: step.delayMs } : {}),
+          })
+        } else if (step.node) {
+          engine.setNodeStopped(nodeId(step.node), true)
+        }
+        r.status = 'passed'
+      } else if (step.op === 'recover') {
+        engine.clearFaults({
+          ...(step.connection ? { between: [nodeId(step.connection[0]), nodeId(step.connection[1])] as [string, string] } : {}),
+          ...(step.node ? { node: nodeId(step.node) } : {}),
+        })
         r.status = 'passed'
       } else if (step.op === 'expect') {
         await runExpect(step, r)

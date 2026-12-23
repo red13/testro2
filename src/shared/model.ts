@@ -109,7 +109,18 @@ export type Connection = {
   /** 受信側ノードID */
   to: string
   transport: Transport
+  /**
+   * 遅延（仮想時間の ms。#125）。送ったデータが、この時間だけ後に届く。両方の向きで同じ。
+   * 内部キュー方式だけで使う（TCP 方式では使わない）。省略は 0（すぐ届く）
+   */
+  delayMs?: number
 }
+
+/** コネクションの遅延の上限（ms） */
+export const MAX_CONNECTION_DELAY_MS = 60_000
+/** 遅延として正しい値か（0〜上限の整数） */
+export const isValidDelay = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_CONNECTION_DELAY_MS
 
 export const DEFAULT_HOST = '127.0.0.1'
 
@@ -227,6 +238,8 @@ export type SimEvent = (
   | { type: 'received'; at: number; connectionId: string | null; from: string | null; to: string; bytes: Uint8Array }
   | { type: 'linkState'; at: number; connectionId: string; state: LinkState; error?: string }
   | { type: 'error'; at: number; nodeId?: string; message: string }
+  /** 故障の注入（#124）で、データを捨てた・化かした・ノードを止めたなど */
+  | { type: 'fault'; at: number; nodeId?: string; connectionId?: string; message: string }
   /** ライブラリ（ユーザーのコード）の標準出力・標準エラーへの出力（1行） */
   | { type: 'output'; at: number; nodeId: string; text: string }
   /**

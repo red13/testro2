@@ -65,10 +65,28 @@ export type GroupExpect = { from?: string; to: string; data?: DataSpec }
  * 1つの受信は、グループの中の1つの expect にしか使わない
  */
 export type UnorderedStep = { op: 'unordered'; expects: GroupExpect[]; within?: Within; until?: MessagePattern }
-export type ScenarioStep = SendStep | ExpectStep | UnorderedStep
+/**
+ * 故障を起こす（#124）。コネクション（両端のノード名。順不同）かノードのどちらか1つに、1つの故障を起こす。
+ * - コネクション：drop（捨てる。'all' は解くまで、数は次の N 件）・corrupt（化かす。1 バイト目の最下位ビットを反転）・delayMs（遅延に足す）
+ * - ノード：stop（止める。受信・タイマーを呼ばず、届いたデータは捨てる。状態は残る）
+ * 故障は recover で解くか、シナリオが終わるまで続く
+ */
+export type FaultStep = {
+  op: 'fault'
+  connection?: [string, string]
+  node?: string
+  drop?: 'all' | number
+  corrupt?: 'all' | number
+  delayMs?: number
+  stop?: true
+}
+/** 故障を解く（#124）。コネクションかノードを指定する。どちらもなければすべて */
+export type RecoverStep = { op: 'recover'; connection?: [string, string]; node?: string }
+
+export type ScenarioStep = SendStep | ExpectStep | UnorderedStep | FaultStep | RecoverStep
 export type StepOp = ScenarioStep['op']
 
-export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none', 'unordered']
+export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none', 'unordered', 'fault', 'recover']
 
 export type Scenario = {
   version: typeof SCENARIO_VERSION
@@ -397,6 +415,104 @@ const readUnordered = (ctx: Ctx, raw: Record<string, unknown>): UnorderedStep | 
   return { op: 'unordered', expects, ...range }
 }
 
+/** 故障・回復の対象（connection: [a, b] か node: x）を読む */
+const readFaultTarget = (ctx: Ctx, body: Record<string, unknown>): { connection?: [string, string]; node?: string } | null => {
+  if (body.connection !== undefined && body.node !== undefined) {
+    push(ctx, 'connection と node は同時に書けません（どちらか1つに書いてください）')
+    return null
+  }
+  if (body.connection !== undefined) {
+    const c = body.connection
+    if (!Array.isArray(c) || c.length !== 2) {
+      push(ctx, 'connection には、コネクションの両端のノード名を2つ書いてください（例 connection: [CGW, ZoneRear]）')
+      return null
+    }
+    const a = nodeByName(ctx, 'connection', c[0])
+    const b = nodeByName(ctx, 'connection', c[1])
+    if (a && b && a.id === b.id) {
+      push(ctx, 'connection の2つのノードが同じです')
+      return null
+    }
+    requireLink(ctx, a, b)
+    return a && b ? { connection: [a.name, b.name] } : null
+  }
+  if (body.node !== undefined) {
+    const n = nodeByName(ctx, 'node', body.node)
+    return n ? { node: n.name } : null
+  }
+  return {}
+}
+
+const FAULT_KEYS = ['connection', 'node', 'drop', 'corrupt', 'delay', 'stop'] as const
+const CONNECTION_FAULTS = ['drop', 'corrupt', 'delay'] as const
+
+/** 捨てる・化かす件数（'all' か 1 以上の整数） */
+const readCount = (ctx: Ctx, key: string, v: unknown): 'all' | number | null => {
+  if (v === 'all') return 'all'
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 1) return v
+  push(ctx, `${key} は all（解くまですべて）か、1 以上の整数（次の N 件）で書いてください`)
+  return null
+}
+
+/**
+ * 故障（#124）を読む。
+ *   - fault: { connection: [CGW, ZoneRear], drop: all }
+ *   - fault: { connection: [CGW, ZoneRear], delay: 50ms }
+ *   - fault: { node: ZoneRear, stop: true }
+ */
+const readFault = (ctx: Ctx, body: Record<string, unknown>): FaultStep | null => {
+  const before = ctx.issues.length
+  checkKeys(ctx, body, FAULT_KEYS)
+  const target = readFaultTarget(ctx, body)
+  if (target && !target.connection && !target.node) {
+    push(ctx, 'fault には connection（コネクションの両端）か node（ノード）を書いてください')
+    return null
+  }
+  const actions = [...CONNECTION_FAULTS, 'stop'].filter(k => k in body)
+  if (actions.length !== 1) {
+    push(ctx, actions.length === 0
+      ? 'fault には、起こす故障を1つ書いてください（コネクションは drop / corrupt / delay、ノードは stop）'
+      : `fault に書ける故障は1つだけです（${actions.join(', ')} があります。複数の故障は fault を分けて書いてください）`)
+    return null
+  }
+  const action = actions[0]
+  if (!target) return null
+  if (target.node && action !== 'stop') {
+    push(ctx, `ノードに起こせる故障は stop だけです（${action} はコネクションに書きます）`)
+    return null
+  }
+  if (target.connection && action === 'stop') {
+    push(ctx, 'stop はノードに起こす故障です（node: ノード名 と一緒に書いてください）')
+    return null
+  }
+  const step: FaultStep = { op: 'fault', ...target }
+  if (action === 'stop') {
+    if (body.stop !== true) push(ctx, 'stop は true で書いてください（再開は recover で行います）')
+    else step.stop = true
+  } else if (action === 'delay') {
+    const w = parseWithin(body.delay)
+    if (!w || w.unit !== 'ms') push(ctx, `delay「${String(body.delay)}」が読めません（例 50ms / 2s）`)
+    else step.delayMs = w.value
+  } else {
+    const count = readCount(ctx, action, body[action])
+    if (count !== null) step[action as 'drop' | 'corrupt'] = count
+  }
+  return ctx.issues.length > before ? null : step
+}
+
+/**
+ * 故障を解く（#124）。
+ *   - recover: { connection: [CGW, ZoneRear] }
+ *   - recover: { node: ZoneRear }
+ *   - recover: {}      # すべて
+ */
+const readRecover = (ctx: Ctx, body: Record<string, unknown>): RecoverStep | null => {
+  const before = ctx.issues.length
+  checkKeys(ctx, body, ['connection', 'node'])
+  const target = readFaultTarget(ctx, body)
+  return !target || ctx.issues.length > before ? null : { op: 'recover', ...target }
+}
+
 const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
   if (isObject(raw) && 'unordered' in raw) return readUnordered(ctx, raw)
   if (!isObject(raw) || Object.keys(raw).length !== 1) {
@@ -414,6 +530,8 @@ const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
     push(ctx, `${op} の中身を { ... } の形で書いてください`)
     return null
   }
+  if (op === 'fault') return readFault(ctx, body)
+  if (op === 'recover') return readRecover(ctx, body)
   const before = ctx.issues.length
 
   if (op === 'send') {
@@ -457,7 +575,7 @@ export const expectNoneOrderWarnings = (sections: Record<ScenarioSection, Scenar
     sections[section].forEach((step, index) => {
       if (step.op === 'send') afterExpect = false
       else if (step.op === 'expect' || step.op === 'unordered') afterExpect = true
-      else if (afterExpect) warnings.push({ section, index, op: step.op, level: 'warning', message: EXPECT_NONE_ORDER_WARNING })
+      else if (step.op === 'expect_none' && afterExpect) warnings.push({ section, index, op: step.op, level: 'warning', message: EXPECT_NONE_ORDER_WARNING })
     })
   }
   return warnings
@@ -783,8 +901,20 @@ const describeRange = (step: { within?: Within; until?: MessagePattern }): strin
     : step.until ? ` until ${describePattern(step.until)}` : ''
 
 /** ステップの要約（画面・結果ファイル用） */
+/** 故障・回復の対象の説明 */
+const describeFaultTarget = (step: FaultStep | RecoverStep) =>
+  (step.connection ? `${step.connection[0]} — ${step.connection[1]}` : step.node ?? 'すべて')
+
 export const describeStep = (step: ScenarioStep): string => {
   if (step.op === 'send') return `send ${step.from} → ${step.to} ${describeData(step.data)}`
+  if (step.op === 'fault') {
+    const what = step.stop ? '停止'
+      : step.delayMs !== undefined ? `遅延 +${step.delayMs}ms`
+        : step.drop !== undefined ? `欠落（${step.drop === 'all' ? 'すべて' : `次の ${step.drop} 件`}）`
+          : `化け（${step.corrupt === 'all' ? 'すべて' : `次の ${step.corrupt} 件`}）`
+    return `fault ${describeFaultTarget(step)} ${what}`
+  }
+  if (step.op === 'recover') return `recover ${describeFaultTarget(step)}`
   if (step.op === 'unordered') {
     return `unordered [${step.expects.map(e => `expect ${describeCondition(e)}`).join('; ')}]${describeRange(step)}`
   }

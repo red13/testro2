@@ -181,6 +181,17 @@ describe('ライブラリの紐付け', () => {
     expect(firstError(ext([{ type: 'every', periodMs: -1, to: 'b', send: { text: 'x' } }]))).toMatch(/nodes\[0\]\.device\.stub\[0\]\.periodMs は 1 以上の整数/)
   })
 
+  it('コネクションの遅延（#125）を保存・読み込みできる。0 は書かない。範囲外はエラー', () => {
+    const arch = (delayMs: unknown) => ({ nodes: [node('a', 'A'), node('b', 'B')], connections: [{ ...conn('c', 'a', 'b'), transport: 'queue', delayMs }] })
+    const ok = validateArchitecture(arch(5))
+    expect(ok.ok && parseProjectFile(serializeProject(ok.architecture)).connections[0].delayMs).toBe(5)
+    const zero = validateArchitecture(arch(0))
+    expect(zero.ok && 'delayMs' in zero.architecture.connections[0]).toBe(false)
+    expect(firstError(arch(-1))).toMatch(/connections\[0\]\.delayMs は 0〜60000 の整数（ms）です/)
+    expect(firstError(arch(1.5))).toMatch(/delayMs は 0〜60000/)
+    expect(firstError(arch(60001))).toMatch(/delayMs は 0〜60000/)
+  })
+
   it('ライブラリを指定していないノードには library が付かない', () => {
     const result = validateArchitecture({ nodes: [node('a', 'A')], connections: [] })
     expect(result.ok && 'library' in result.architecture.nodes[0].device).toBe(false)

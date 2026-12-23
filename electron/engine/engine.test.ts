@@ -279,3 +279,117 @@ describe('periods（#37）', () => {
     expect(engine.periods()).toEqual([100])
   })
 })
+
+describe('コネクションの遅延（#125）', () => {
+  /** a —(delay)— b。b は受けたら ACK を返す */
+  const delayed = (delayMs: number) => {
+    const cfg: SimConfig = { nodes: [node('a', 'A'), node('b', 'B')], connections: [{ ...conn('c', 'a', 'b'), transport: 'queue', delayMs }] }
+    const engine = new VirtualEngine(cfg, { b: { receive: (ctx, m) => ctx.send(m.from, enc(`ACK ${dec(m.bytes)}`)) } })
+    const events: string[] = []
+    engine.on('event', e => events.push(describeEvent(e)))
+    return { engine, events }
+  }
+
+  it('送ったデータは遅延の分だけ後に届き、応答も同じだけ遅れる（両方の向きで同じ）', async () => {
+    const { engine, events } = delayed(5)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(20)
+    expect(events).toEqual(['0 sent a->b x', '5 received a->b x', '5 sent b->a ACK x', '10 received b->a ACK x'])
+  })
+
+  it('同じ時刻に続けて送ったものは、送った順に届く', async () => {
+    const { engine, events } = delayed(3)
+    engine.inject('a', 'b', enc('1'))
+    engine.inject('a', 'b', enc('2'))
+    await engine.runUntil(3)
+    expect(events.filter(e => e.includes('received a->b'))).toEqual(['3 received a->b 1', '3 received a->b 2'])
+  })
+
+  it('遅延 0（省略）は今までどおり同じ時刻に届く', async () => {
+    const { engine, events } = delayed(0)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(0)
+    expect(events).toEqual(['0 sent a->b x', '0 received a->b x', '0 sent b->a ACK x', '0 received b->a ACK x'])
+  })
+})
+
+describe('故障の注入（#124）', () => {
+  /** a — b — c（内部キュー）。b は受けたら ACK を返し、100ms ごとに c へ TICK を送る */
+  const faulty = () => {
+    const cfg: SimConfig = {
+      nodes: [node('a', 'A'), node('b', 'B'), node('c', 'C')],
+      connections: [{ ...conn('ab', 'a', 'b'), transport: 'queue' }, { ...conn('bc', 'b', 'c'), transport: 'queue' }],
+    }
+    const engine = new VirtualEngine(cfg, {
+      b: {
+        start: ctx => { ctx.every(100, () => ctx.send('c', enc('TICK'))) },
+        receive: (ctx, m) => ctx.send(m.from, enc(`ACK ${dec(m.bytes)}`)),
+      },
+    })
+    const events: string[] = []
+    engine.on('event', e => events.push(e.type === 'fault' ? `${e.vt} fault ${e.message}` : describeEvent(e)))
+    return { engine, events }
+  }
+
+  it('drop：次の N 件を捨て、そのあとは届く。all は解くまですべて捨てる', async () => {
+    const { engine, events } = faulty()
+    engine.setConnectionFault('a', 'b', { drop: 1 })
+    engine.inject('a', 'b', enc('1'))
+    engine.inject('a', 'b', enc('2'))
+    await engine.runUntil(0)
+    expect(events).toEqual(['0 sent a->b 1', '0 fault 欠落：A → B のデータを捨てました', '0 sent a->b 2', '0 received a->b 2', '0 sent b->a ACK 2', '0 received b->a ACK 2'])
+
+    events.length = 0
+    engine.setConnectionFault('b', 'a', { drop: 'all' })   // 向きは問わない
+    engine.inject('a', 'b', enc('3'))
+    await engine.runUntil(0)
+    expect(events).toEqual(['0 sent a->b 3', '0 fault 欠落：A → B のデータを捨てました'])
+
+    events.length = 0
+    engine.clearFaults({ between: ['a', 'b'] })
+    engine.inject('a', 'b', enc('4'))
+    await engine.runUntil(0)
+    expect(events.filter(e => e.includes('received'))).toEqual(['0 received a->b 4', '0 received b->a ACK 4'])
+  })
+
+  it('corrupt：届くデータの 1 バイト目の最下位ビットを反転する（送信の記録は元のまま）', async () => {
+    const { engine, events } = faulty()
+    engine.setConnectionFault('a', 'b', { corrupt: 1 })
+    engine.inject('a', 'b', enc('a'))
+    await engine.runUntil(0)
+    expect(events.slice(0, 4)).toEqual(['0 sent a->b a', '0 fault 化け：A → B のデータの 1 バイト目の最下位ビットを反転しました', '0 received a->b `', '0 sent b->a ACK `'])
+  })
+
+  it('delay：コネクションの遅延に足す', async () => {
+    const { engine, events } = faulty()
+    engine.setConnectionFault('a', 'b', { delayMs: 30 })
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(60)
+    expect(events.filter(e => e.includes('a->b') || e.includes('b->a'))).toEqual(['0 sent a->b x', '30 received a->b x', '30 sent b->a ACK x', '60 received b->a ACK x'])
+  })
+
+  it('ノードの停止：受信を捨て、タイマーも呼ばない。再開すると、状態はそのままで動き出す', async () => {
+    const { engine, events } = faulty()
+    await engine.runUntil(100)
+    expect(events).toEqual(['100 sent b->c TICK', '100 received b->c TICK'])
+    events.length = 0
+    engine.setNodeStopped('b', true)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(250)
+    expect(events).toEqual(['100 sent a->b x', '100 fault 停止中の B に届いたデータを捨てました（A → B）'])
+    events.length = 0
+    engine.clearFaults({ node: 'b' })
+    await engine.runUntil(300)
+    expect(events).toEqual(['300 sent b->c TICK', '300 received b->c TICK'])
+  })
+
+  it('止まっているノードからは送れない。コネクションのないノードの間には故障を起こせない', async () => {
+    const { engine, events } = faulty()
+    engine.setNodeStopped('a', true)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(0)
+    expect(events).toEqual(['0 fault A は止まっているので送れません'])
+    expect(() => engine.setConnectionFault('a', 'c', { drop: 'all' })).toThrow(/A と C の間にコネクションがありません/)
+    engine.clearFaults()
+  })
+})

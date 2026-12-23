@@ -452,6 +452,58 @@ describe('createSimHandlers().runScenario', () => {
     return { ...ids, events, sim, dir }
   }
 
+  it('故障（#124）を起こして、要求どおりの振る舞いを確かめる。recover で元に戻る', async () => {
+    const { config, sim, ctrl } = setup()
+    const door = createDeviceNode({ name: 'door', x: 0, y: 0, role: 'external',
+      device: { stub: [{ type: 'reply', when: { text: 'UNLOCK' }, reply: { text: 'UNLOCKED' } }] } })
+    config.nodes.push(JSON.parse(JSON.stringify(door)))
+    config.connections.push(createConnection(ctrl, door.id))
+    const send = { send: { from: 'ctrl', to: 'door', text: 'UNLOCK' } }
+    const reply = { from: 'door', to: 'ctrl', text: 'UNLOCKED', within: '100ms' }
+    const scenario = scenarioOf(config, {
+      when: [{ fault: { connection: ['ctrl', 'door'], drop: 'all' } }, send],
+      then: [
+        { expect_none: reply },                       // 欠落：返事は来ない
+        { recover: { connection: ['ctrl', 'door'] } },
+        { fault: { node: 'door', stop: true } }, send,
+        { expect_none: reply },                       // 停止：返事は来ない
+        { recover: {} }, send,
+        { expect: reply },                            // 元に戻る
+      ],
+    })
+    const result = await sim.runScenario(config, scenario, 'fault.yaml')
+    expect(result.steps.map(s => `${s.status} ${s.label}`)).toEqual([
+      'passed fault ctrl — door 欠落（すべて）',
+      'passed send ctrl → door text "UNLOCK"',
+      'passed expect_none door → ctrl text "UNLOCKED" within 100ms',
+      'passed recover ctrl — door',
+      'passed fault door 停止',
+      'passed send ctrl → door text "UNLOCK"',
+      'passed expect_none door → ctrl text "UNLOCKED" within 100ms',
+      'passed recover すべて',
+      'passed send ctrl → door text "UNLOCK"',
+      'passed expect door → ctrl text "UNLOCKED" within 100ms',
+    ])
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('コネクションの遅延（#125）を含めて、範囲の中に届くかを確かめる', async () => {
+    const { config, sim, ctrl } = setup()
+    const door = createDeviceNode({ name: 'door', x: 0, y: 0, role: 'external',
+      device: { stub: [{ type: 'reply', when: { text: 'UNLOCK' }, reply: { text: 'UNLOCKED' } }] } })
+    config.nodes.push(JSON.parse(JSON.stringify(door)))
+    config.connections.push({ ...createConnection(ctrl, door.id), delayMs: 40 })
+    const check = (within: string) => scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'door', text: 'UNLOCK' } }],
+      then: [{ expect: { from: 'door', to: 'ctrl', text: 'UNLOCKED', within } }],
+    })
+    // 往復で 80ms かかる
+    const ok = await sim.runScenario(config, check('100ms'), 'delay.yaml')
+    expect(ok.outcome).toBe('passed')
+    expect(ok.vt).toBe(80)
+    expect((await sim.runScenario(config, check('50ms'), 'delay.yaml')).outcome).toBe('failed')
+  })
+
   it('外部のノードのスタブ（#111）も動かす。スタブの応答をシナリオで確かめられる', async () => {
     const { config, sim, ctrl } = setup()
     // ctrl — door（外部・スタブ）を足す
