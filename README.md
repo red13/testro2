@@ -236,6 +236,7 @@ then:                       # 結果
   | `text` | `text: "PING"` | テキスト（UTF-8） |
   | `bytes` | `bytes: "01 02 ff"` | 16進。`expect` では `**` でその1バイトを問わない（例 `"01 ** ff"`） |
   | `json` | `json: { cmd: "start" }` | 構造化データ。JSON 文字列（UTF-8）として送る。`expect` では**書いたキーだけ**を比べ（受信側に余分なキーがあってもよい）、`"*"` は「キーがあれば値は問わない」。配列は要素の数が同じで、要素ごとに同じ規則で比べる |
+  | `msg`・`fields` | `msg: DoorCommand, fields: { cmd: unlock }` | インタフェースの定義（下の「インタフェースの定義」）にあるメッセージを、名前と項目で書く。`json: { msg: DoorCommand, cmd: unlock }` と同じ |
 
 - 判定の範囲（`expect` / `expect_none` がどこまで待って判定するか）は、ステップを始めた時点から数えて、次のどれかで指定します
   - `within`：仮想時間で区切る。`500ms`・`2s`、または `3 cycles`（いま動いている周期タイマー（`testro2_every` やスタブの周期送信など）のうち、最も長い周期を1周期とする。周期タイマーがないときは使えない）
@@ -450,6 +451,45 @@ jobs:
   </testsuite>
 </testsuites>
 ```
+
+### インタフェースの定義
+
+ノード間でやり取りするメッセージの種類と項目（名前・型・範囲）を定義し、シナリオや実際の通信が定義に合っているかを確かめられます（#123）。プロジェクトファイルと同じフォルダに `interfaces.yaml` を置きます（なければ定義なしとして、確かめません）。
+
+```yaml
+key: msg                    # メッセージの種類を表す JSON のキー（省略時 msg）
+messages:
+  DoorCommand:
+    description: ドアの施錠・解錠の指示
+    fields:
+      cmd: { type: string, values: [lock, unlock] }
+      seq: { type: integer, min: 0, max: 255, optional: true }
+  DoorStatus:
+    fields:
+      locked: boolean         # 型だけを書く短い形
+```
+
+- メッセージは **JSON のオブジェクト**として流れます。種類はキー（既定 `msg`）で表します（例 `{"msg":"DoorCommand","cmd":"unlock"}`）
+- 項目の `type` は `string` / `integer` / `number` / `boolean`。`values`（取りうる値）、`min` / `max`（範囲）、`optional: true`（省略できる。既定は必須）を書けます
+- メッセージ名に使えるのは、英数字と `-` `_` だけです
+
+**シナリオ**では、メッセージを名前と項目で書けます（`json` で書いても、種類のキーがあれば同じように確かめます）。
+
+```yaml
+when:
+  - send:   { from: Tester, to: CGW, msg: DoorCommand, fields: { cmd: unlock } }
+then:
+  - expect: { from: ZoneFront, to: DoorLock, msg: DoorCommand, fields: { cmd: unlock } }
+```
+
+- 定義にないメッセージ・項目や、型・取りうる値・範囲に合わない値は、エディタに **「注意」** として出します。誤りではないので、保存・実行はできます（わざと不正なデータを送るテストもあるため）
+- `send` は必須の項目がないと注意します。`expect` / `expect_none` / `until` は書いた項目だけを比べるので、必須の項目を省けます（`"*"` は値を問いません）
+- `interfaces.yaml` に誤りがあるときは、誤りのある定義を使わず、そのことを注意として出します
+
+**実行中**（手動での操作・シナリオの実行・コマンドラインからの実行）は、送られたデータを定義と照らし合わせ、合わなければ送ったノードの **「注意（インタフェース）」** として通信ログに出します（実行は止めません）。テスト対象のライブラリやスタブが送ったデータも確かめます。
+
+- 確かめるのは、JSON のオブジェクトで種類のキーを持つデータだけです。テキストやバイト列、種類のキーがない JSON は、定義の対象外として確かめません
+- どのコネクションにどのメッセージが流れるかまでは定義しません。バイト列へのエンコード（ビットの配置など）や、DBC など既存の定義の読み込みはまだできません（#130）
 
 ### 分析とレポート（Analytics & Reports）
 

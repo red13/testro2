@@ -7,6 +7,7 @@ import { SIM_CHANNEL, SETTINGS_CHANNEL, PROJECT_CHANNEL, SCENARIO_CHANNEL, ANALY
 import { createSettingsStore } from './settings'
 import { ProjectStore, PROJECT_FILE_EXTENSION, resolveLibraryPaths, toProjectRelativePath } from './project/store'
 import { readIconDataUrl } from './project/icons'
+import { loadInterfaces } from './project/interfaces'
 import { defaultGccPath, hostBuildDir } from './host/build'
 import { errorsOf, formatIssue, type ScenarioRunResult } from '../src/shared/scenario'
 import { resultsDir, saveResult, latestResults, resultHistory, pruneResults, readResult, readAll } from './project/results'
@@ -227,25 +228,25 @@ ipcMain.handle(SCENARIO_CHANNEL.list, () => {
   const file = project.snapshot().filePath
   if (!file) return { dir: null, scenarios: [] }
   const dir = scenarioDir(file)
-  return { dir, scenarios: listScenarios(dir, project.getArchitecture()) }
+  return { dir, scenarios: listScenarios(dir, project.getArchitecture(), projectInterfaces()) }
 })
 ipcMain.handle(SCENARIO_CHANNEL.read, (_, file: string) => {
   const text = readScenario(requireScenarioDir(), file)
-  return { text, issues: parseScenarioText(text, project.getArchitecture()).issues }
+  return { text, issues: parseScenarioText(text, project.getArchitecture(), projectInterfaces()).issues }
 })
 ipcMain.handle(SCENARIO_CHANNEL.save, (_, file: string, text: string) => {
   saveScenario(requireScenarioDir(), file, text)
-  return parseScenarioText(text, project.getArchitecture()).issues
+  return parseScenarioText(text, project.getArchitecture(), projectInterfaces()).issues
 })
 ipcMain.handle(SCENARIO_CHANNEL.validate, (_, text: string) =>
-  parseScenarioText(typeof text === 'string' ? text : '', project.getArchitecture()).issues)
+  parseScenarioText(typeof text === 'string' ? text : '', project.getArchitecture(), projectInterfaces()).issues)
 ipcMain.handle(SCENARIO_CHANNEL.create, (_, name: string) =>
   createScenario(requireScenarioDir(), name, createId(), project.getArchitecture()))
 ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
   const dir = requireScenarioDir()
   const architecture = project.getArchitecture()
   const source = readScenario(dir, file)
-  const { scenario, issues } = parseScenarioText(source, architecture)
+  const { scenario, issues } = parseScenarioText(source, architecture, projectInterfaces())
   // ライブラリの相対パスは、プロジェクトファイルのフォルダから数える（#74）
   const runConfig = resolveLibraryPaths(architecture, project.snapshot().filePath)
   if (!scenario) {
@@ -283,7 +284,7 @@ ipcMain.handle(SCENARIO_CHANNEL.run, async (_, file: string) => {
 const analyze = (): AnalyticsReport => {
   const projectFile = project.snapshot().filePath
   if (!projectFile) return buildAnalytics(null, [], [])
-  const scenarios = listScenarios(scenarioDir(projectFile), project.getArchitecture())
+  const scenarios = listScenarios(scenarioDir(projectFile), project.getArchitecture(), projectInterfaces())
   return buildAnalytics(projectFile, scenarios, readAll(resultsDir(projectFile)))
 }
 ipcMain.handle(ANALYTICS_CHANNEL.get, () => analyze())
@@ -310,7 +311,7 @@ ipcMain.handle(SCENARIO_CHANNEL.history, (_, file: string) => {
   const projectFile = project.snapshot().filePath
   if (!projectFile) return []
   // シナリオの id でまとめる（名前やファイル名を変えても、同じシナリオの履歴になる）
-  const id = listScenarios(scenarioDir(projectFile), project.getArchitecture()).find(s => s.file === file)?.id
+  const id = listScenarios(scenarioDir(projectFile), project.getArchitecture(), projectInterfaces()).find(s => s.file === file)?.id
   return id ? resultHistory(resultsDir(projectFile), id) : []
 })
 ipcMain.handle(SCENARIO_CHANNEL.openLog, async (_, resultFile: string) => {
@@ -381,6 +382,9 @@ ipcMain.handle(SETTINGS_CHANNEL.openLogDir, async () => {
 /** コマンドラインから実行するときのプロジェクトファイル（画面では null。プロジェクトは ProjectStore が持つ） */
 let cliProjectFile: string | null = null
 
+/** インタフェースの定義（#123）。プロジェクトファイルと同じフォルダの interfaces.yaml を、使うたびに読む（なければ null） */
+const projectInterfaces = () => loadInterfaces(cliProjectFile ?? project.snapshot().filePath)
+
 const sim = createSimHandlers(event => {
   if (win && !win.isDestroyed()) win.webContents.send(SIM_CHANNEL.event, event)
 }, {
@@ -396,6 +400,7 @@ const sim = createSimHandlers(event => {
     // カバレッジ（#70）。画面からの実行・コマンドラインからの実行とも Settings の値を使う
     coverage: settings.get().library.coverage,
   }),
+  interfaces: projectInterfaces,
 })
 
 // ---- デバイス間通信シミュレーション ----
