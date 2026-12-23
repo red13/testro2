@@ -44,7 +44,18 @@ export type StubData = { bytes: string } | { text: string } | { json: unknown }
 export type StubReplyRule = { type: 'reply'; from?: string; when?: StubData; reply: StubData }
 /** スタブの「周期送信」（#111）。periodMs ごとに to（ノードID）へ send を送る（最初は periodMs の時刻） */
 export type StubEveryRule = { type: 'every'; periodMs: number; to: string; send: StubData }
-export type StubRule = StubReplyRule | StubEveryRule
+/**
+ * 「受信したら送信」（#122）。from（ノードID。省略はすべて）から、when に一致する受信があれば、
+ * 受けた時刻のうちに to（ノードID）へ send を送る。send を省略すると、受け取ったデータをそのまま送る（転送）。
+ * 応答と違い、合うルールはすべて送る（上から順に）。ゲートウェイのように、受けたデータを別のノードへ流す動作に使う
+ */
+export type StubSendRule = { type: 'send'; from?: string; when?: StubData; to: string; send?: StubData }
+/**
+ * コードを書かずに登録する動作のルール。
+ * - 外部のノード：スタブ（#111）
+ * - テスト対象のノード：モデル（#122）。ライブラリの代わりに、ルールで振る舞いを決める（設計の段階で、まだコードがないとき）
+ */
+export type StubRule = StubReplyRule | StubEveryRule | StubSendRule
 
 /** ライブラリの指定を複製する（waitDebugger は true のときだけ持つ） */
 export const copyLibraryRef = (lib: LibraryRef): LibraryRef =>

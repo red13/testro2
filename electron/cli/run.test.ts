@@ -131,6 +131,16 @@ describe('runCommand（testro2 run）', () => {
     expect(resultHistory(results, 'id-ok')).toHaveLength(2)
   })
 
+  it('テスト対象のノードをルール（モデル）で動かして、シナリオを確かめられる（#122）', async () => {
+    const a = architecture()
+    // ライブラリの代わりに、gw を「PING を受けたら PONG を返す」ルールで動かす
+    a.nodes[1].device.stub = [{ type: 'reply', when: { text: 'PING' }, reply: { text: 'PONG' } }]
+    fs.writeFileSync(projectFile, serializeProject(a))
+    const { code, out } = await run(only('ng.yaml'))
+    expect(code).toBe(EXIT.passed)
+    expect(out).toMatch(/✓ 成功\s+ng\.yaml/)
+  })
+
   it('TCP の構成など、実行の処理が受け付けない場合もエラーとして数える', async () => {
     const a = architecture()
     a.connections[0].transport = 'tcp'

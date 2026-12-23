@@ -43,8 +43,15 @@ const chooseIcon = async () => {
     iconChooseError.value = err instanceof Error ? err.message : String(err)
   }
 }
-/** スタブ（#111）。外部のノードだけ。フォームの行（入力欄の文字列のまま）で編集する */
+/** ルール。外部のノードではスタブ（#111）、テスト対象のノードではモデル（#122）。フォームの行（入力欄の文字列のまま）で編集する */
 const stubRows = reactive<StubRowForm[]>((props.node.device.stub ?? []).map(ruleToForm))
+/**
+ * テスト対象のノードの動かし方（#122）。ライブラリ（ユーザーのコード）か、ルール（モデル。コードがまだないとき）のどちらか。
+ * 今ルールがあって、ライブラリがなければルール
+ */
+const runMode = ref<'library' | 'rules'>(!props.node.device.library && (props.node.device.stub?.length ?? 0) > 0 ? 'rules' : 'library')
+/** ルールを使うか（外部のノード、またはルールで動かすテスト対象のノード） */
+const usesRules = computed(() => role.value === 'external' || runMode.value === 'rules')
 const peerIds = computed(() => new Set(props.peers.map(p => p.id)))
 const stubResults = computed(() => stubRows.map(r => formToRule(r, peerIds.value)))
 
@@ -77,16 +84,18 @@ const errors = computed(() => {
   if (String(port.value).trim() === '' || !Number.isInteger(p) || p < 0 || p > 65535) {
     list.push('port は 0〜65535 の整数で入力してください（0 = 自動）')
   }
-  if (role.value === 'external' && stubResults.value.some(r => r.errors.length > 0)) list.push('スタブの誤りを直してください')
+  if (usesRules.value && stubResults.value.some(r => r.errors.length > 0)) {
+    list.push(role.value === 'external' ? 'スタブの誤りを直してください' : 'ルールの誤りを直してください')
+  }
   return list
 })
 
 const save = () => {
   if (errors.value.length > 0) return
-  // ライブラリはテスト対象のノードだけに紐付ける
-  const libraryPath = role.value === 'target' ? library.value.trim() : ''
-  // スタブは外部のノードだけに設定する
-  const stub: StubRule[] = role.value === 'external' ? stubResults.value.map(r => r.rule!) : []
+  // ライブラリは、ライブラリで動かすテスト対象のノードだけに紐付ける
+  const libraryPath = role.value === 'target' && runMode.value === 'library' ? library.value.trim() : ''
+  // ルールは、外部のノード（スタブ）と、ルールで動かすテスト対象のノード（モデル）に設定する
+  const stub: StubRule[] = usesRules.value ? stubResults.value.map(r => r.rule!) : []
   emit('save', {
     name: name.value.trim(),
     role: role.value,
@@ -105,7 +114,7 @@ const save = () => {
 
 <template>
   <div class="overlay" @click.self="emit('cancel')" @keydown.esc="emit('cancel')">
-    <form class="dialog" :class="{ wide: role === 'external' }" @submit.prevent="save">
+    <form class="dialog" :class="{ wide: usesRules }" @submit.prevent="save">
       <h3>Edit Configuration</h3>
 
       <label>
@@ -120,26 +129,40 @@ const save = () => {
         </label>
       </div>
       <p class="role-hint">
-        {{ role === 'target' ? 'ユーザーのコード（ライブラリ .a / .dll）を載せるデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
+        {{ role === 'target' ? 'ユーザーのコード（ライブラリ .a / .dll）、またはルール（モデル）で動かすデバイス。シナリオからは直接操作・観測しない' : 'シナリオから操作（send）・観測（expect）する、システムの外側のデバイス' }}
       </p>
-      <div v-if="role === 'target'" class="library-row">
+      <div v-if="role === 'target'" class="role-row">
+        <span>動かし方</span>
+        <label class="role-option">
+          <input v-model="runMode" type="radio" name="runMode" value="library" />
+          ライブラリ
+        </label>
+        <label class="role-option">
+          <input v-model="runMode" type="radio" name="runMode" value="rules" />
+          ルール（モデル）
+        </label>
+      </div>
+      <p v-if="role === 'target' && runMode === 'rules'" class="role-hint">
+        コードを書かずに、受信への応答・受信したら送信・周期送信のルールで振る舞いを決めます。設計の段階でまだコードがないときに使い、実装ができたら「ライブラリ」に切り替えます（シナリオはそのまま使えます）
+      </p>
+      <div v-if="role === 'target' && runMode === 'library'" class="library-row">
         <span>ライブラリ</span>
         <input v-model="library" placeholder="MSYS2（UCRT64）の gcc でビルドした .a / .dll" :title="library" />
         <button type="button" class="btn btn-small" @click="chooseLibrary">選択…</button>
         <button v-if="library" type="button" class="btn btn-small" title="ライブラリを外す" @click="library = ''">×</button>
       </div>
-      <p v-if="role === 'target'" class="role-hint">
+      <p v-if="role === 'target' && runMode === 'library'" class="role-hint">
         Start のたびに testro2 のデバイスホストとリンクし、別プロセスで動かします（関数は testro2.h を参照）
       </p>
       <p v-if="libraryError" class="role-hint error-text">{{ libraryError }}</p>
-      <div v-if="role === 'target' && library" class="role-row">
+      <div v-if="role === 'target' && runMode === 'library' && library" class="role-row">
         <span>デバッグ</span>
         <label class="role-option">
           <input v-model="waitDebugger" type="checkbox" />
           起動時にデバッガを待つ
         </label>
       </div>
-      <p v-if="role === 'target' && library && waitDebugger" class="role-hint">
+      <p v-if="role === 'target' && runMode === 'library' && library && waitDebugger" class="role-hint">
         Start すると、通信ログに出る PID に gdb でアタッチ（gdb -p &lt;PID&gt;）して continue するまで、このノードは動き始めません。testro2_init にもブレークポイントを置けます。10 分以内にアタッチしないと、Start は失敗として終わります。コマンドラインからの実行では待ちません
       </p>
       <div class="icon-row">
@@ -173,7 +196,7 @@ const save = () => {
         <input v-model="port" type="number" min="0" max="65535" />
       </label>
 
-      <StubEditor v-if="role === 'external'" :rows="stubRows" :peers="peers" />
+      <StubEditor v-if="usesRules" :rows="stubRows" :peers="peers" :label="role === 'external' ? 'スタブ' : 'ルール'" />
 
       <ul v-if="errors.length > 0" class="errors">
         <li v-for="e in errors" :key="e">{{ e }}</li>

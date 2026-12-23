@@ -470,7 +470,7 @@ describe('createSimHandlers().runScenario', () => {
     const { config, sim, alarm } = setup()
     config.nodes.find(n => n.id === alarm)!.device.stub = [{ type: 'reply', reply: { text: 'x' } }]
     for (const c of config.connections) c.transport = 'tcp'
-    await expect(sim.start(config)).rejects.toThrow(/スタブを設定した構成は、内部キュー方式でだけ動かせます/)
+    await expect(sim.start(config)).rejects.toThrow(/スタブ・モデル（ルール）を設定した構成は、内部キュー方式でだけ動かせます/)
   })
 
   it('実行し、送受信を通常のシミュレーションと同じように通知・記録する', async () => {
