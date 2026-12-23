@@ -50,7 +50,7 @@ describe('プロジェクトファイルの stub（readStubRules）', () => {
       'x[1].when: データは text / bytes / json のどれか1つだけ書いてください',
       'x[2].periodMs は 1 以上の整数（ms）です',
       'x[2].send: 送るデータの bytes には ** を使えません',
-      'x[3].type は reply / every のどちらかです',
+      'x[3].type は reply / send / every のどれかです',
     ])
   })
 })
@@ -78,5 +78,30 @@ describe('画面のフォーム（ruleToForm / formToRule）', () => {
     expect(formToRule({ ...newStubRow('every'), periodMs: '0' }, peers).errors)
       .toEqual(['周期は 1 以上の整数（ms）で入力してください', '宛先を選んでください'])
     expect(formToRule({ ...newStubRow('every', 'x'), sendText: 'a' }, peers).errors).toEqual(['宛先のノードとつながっていません'])
+  })
+})
+
+describe('受信したら送信（#122）', () => {
+  const peers = new Set(['a', 'b'])
+
+  it('ルール → フォーム → ルールで元に戻る。送るデータを省略したルールは「転送」', () => {
+    const rules: StubRule[] = [
+      { type: 'send', from: 'a', when: { text: 'door=unlock' }, to: 'b', send: { text: 'unlock' } },
+      { type: 'send', to: 'b' },
+    ]
+    for (const rule of rules) expect(formToRule(ruleToForm(rule), peers)).toEqual({ rule, errors: [] })
+    expect(ruleToForm(rules[1]).forward).toBe(true)
+  })
+
+  it('宛先・送るデータの誤りを見つける。転送のときは送るデータを見ない', () => {
+    const row = { ...newStubRow('send'), to: '', sendKind: 'bytes' as const, sendText: '' }
+    expect(formToRule(row, peers).errors).toEqual(['宛先を選んでください', '送るデータ：bytes を16進で入力してください（例 01 02 ff）'])
+    expect(formToRule({ ...row, to: 'c' }, peers).errors[0]).toBe('宛先のノードとつながっていません')
+    expect(formToRule({ ...row, to: 'b', forward: true }, peers)).toEqual({ rule: { type: 'send', to: 'b' }, errors: [] })
+  })
+
+  it('プロジェクトファイルから読む。消したノードを指すルールは取り除く', () => {
+    const raw = [{ type: 'send', when: { bytes: '01 **' }, to: 'b' }, { type: 'send', to: 'gone', send: { text: 'x' } }]
+    expect(readStubRules(raw, 'stub', peers)).toEqual({ rules: [raw[0]], errors: [] })
   })
 })
