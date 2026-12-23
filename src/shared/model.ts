@@ -109,7 +109,18 @@ export type Connection = {
   /** 受信側ノードID */
   to: string
   transport: Transport
+  /**
+   * 遅延（仮想時間の ms。#125）。送ったデータが、この時間だけ後に届く。両方の向きで同じ。
+   * 内部キュー方式だけで使う（TCP 方式では使わない）。省略は 0（すぐ届く）
+   */
+  delayMs?: number
 }
+
+/** コネクションの遅延の上限（ms） */
+export const MAX_CONNECTION_DELAY_MS = 60_000
+/** 遅延として正しい値か（0〜上限の整数） */
+export const isValidDelay = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_CONNECTION_DELAY_MS
 
 export const DEFAULT_HOST = '127.0.0.1'
 

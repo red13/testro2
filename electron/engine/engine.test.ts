@@ -279,3 +279,36 @@ describe('periods（#37）', () => {
     expect(engine.periods()).toEqual([100])
   })
 })
+
+describe('コネクションの遅延（#125）', () => {
+  /** a —(delay)— b。b は受けたら ACK を返す */
+  const delayed = (delayMs: number) => {
+    const cfg: SimConfig = { nodes: [node('a', 'A'), node('b', 'B')], connections: [{ ...conn('c', 'a', 'b'), transport: 'queue', delayMs }] }
+    const engine = new VirtualEngine(cfg, { b: { receive: (ctx, m) => ctx.send(m.from, enc(`ACK ${dec(m.bytes)}`)) } })
+    const events: string[] = []
+    engine.on('event', e => events.push(describeEvent(e)))
+    return { engine, events }
+  }
+
+  it('送ったデータは遅延の分だけ後に届き、応答も同じだけ遅れる（両方の向きで同じ）', async () => {
+    const { engine, events } = delayed(5)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(20)
+    expect(events).toEqual(['0 sent a->b x', '5 received a->b x', '5 sent b->a ACK x', '10 received b->a ACK x'])
+  })
+
+  it('同じ時刻に続けて送ったものは、送った順に届く', async () => {
+    const { engine, events } = delayed(3)
+    engine.inject('a', 'b', enc('1'))
+    engine.inject('a', 'b', enc('2'))
+    await engine.runUntil(3)
+    expect(events.filter(e => e.includes('received a->b'))).toEqual(['3 received a->b 1', '3 received a->b 2'])
+  })
+
+  it('遅延 0（省略）は今までどおり同じ時刻に届く', async () => {
+    const { engine, events } = delayed(0)
+    engine.inject('a', 'b', enc('x'))
+    await engine.runUntil(0)
+    expect(events).toEqual(['0 sent a->b x', '0 received a->b x', '0 sent b->a ACK x', '0 received b->a ACK x'])
+  })
+})

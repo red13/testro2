@@ -13,7 +13,9 @@ import {
   TRANSPORTS,
   copyLibraryRef,
   createDefaultArchitecture,
+  isValidDelay,
   isValidNodeName,
+  MAX_CONNECTION_DELAY_MS,
   NODE_NAME_RULE,
 } from '../../src/shared/model'
 import { readStubRules } from '../../src/shared/stub'
@@ -141,11 +143,18 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
     if (c.from === c.to) errors.push(`${at} が自分自身に接続しています`)
     else if (routes.has(`${c.from}\n${c.to}`)) errors.push(`${at} と同じ向きのコネクションがすでにあります`)
     if (!TRANSPORTS.includes(c.transport as Transport)) errors.push(`${at}.transport は ${TRANSPORTS.join(' / ')} のいずれかです`)
+    if (c.delayMs !== undefined && !isValidDelay(c.delayMs)) {
+      errors.push(`${at}.delayMs は 0〜${MAX_CONNECTION_DELAY_MS} の整数（ms）です`)
+    }
     if (errors.length > before) return
 
     connectionIds.add(c.id as string)
     routes.add(`${c.from}\n${c.to}`)
-    connections.push({ id: c.id as string, from: c.from as string, to: c.to as string, transport: c.transport as Transport })
+    connections.push({
+      id: c.id as string, from: c.from as string, to: c.to as string, transport: c.transport as Transport,
+      // 遅延（#125）は 0 なら書かない
+      ...(typeof c.delayMs === 'number' && c.delayMs > 0 ? { delayMs: c.delayMs } : {}),
+    })
   })
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, architecture: { nodes, connections } }

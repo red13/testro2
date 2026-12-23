@@ -452,6 +452,23 @@ describe('createSimHandlers().runScenario', () => {
     return { ...ids, events, sim, dir }
   }
 
+  it('コネクションの遅延（#125）を含めて、範囲の中に届くかを確かめる', async () => {
+    const { config, sim, ctrl } = setup()
+    const door = createDeviceNode({ name: 'door', x: 0, y: 0, role: 'external',
+      device: { stub: [{ type: 'reply', when: { text: 'UNLOCK' }, reply: { text: 'UNLOCKED' } }] } })
+    config.nodes.push(JSON.parse(JSON.stringify(door)))
+    config.connections.push({ ...createConnection(ctrl, door.id), delayMs: 40 })
+    const check = (within: string) => scenarioOf(config, {
+      when: [{ send: { from: 'ctrl', to: 'door', text: 'UNLOCK' } }],
+      then: [{ expect: { from: 'door', to: 'ctrl', text: 'UNLOCKED', within } }],
+    })
+    // 往復で 80ms かかる
+    const ok = await sim.runScenario(config, check('100ms'), 'delay.yaml')
+    expect(ok.outcome).toBe('passed')
+    expect(ok.vt).toBe(80)
+    expect((await sim.runScenario(config, check('50ms'), 'delay.yaml')).outcome).toBe('failed')
+  })
+
   it('外部のノードのスタブ（#111）も動かす。スタブの応答をシナリオで確かめられる', async () => {
     const { config, sim, ctrl } = setup()
     // ctrl — door（外部・スタブ）を足す
