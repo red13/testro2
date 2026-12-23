@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Architecture, DeviceNode, NodeRole } from './model'
+import { type InterfaceLoad, parseInterfaces } from './interfaces'
 import {
   type ScenarioIssue,
   type ScenarioOutcome,
@@ -112,7 +113,7 @@ describe('validateScenario', () => {
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw' } })).message).toMatch(/送るデータ/)
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw', text: 'a', bytes: '01' } })).message).toMatch(/どれか1つだけ/)
     expect(issuesOf(withWhen({ send: { form: 'ctrl', to: 'gw', text: 'x' } })).map(i => i.message)).toEqual([
-      '使えない項目があります: form（使えるのは from, to, bytes, text, json）',
+      '使えない項目があります: form（使えるのは from, to, bytes, text, json, msg, fields）',
       'from にノード名を書いてください',
     ])
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw', bytes: '01 **' } })).message).toMatch(/send の bytes には \*\* を使えません/)
@@ -385,5 +386,69 @@ describe('defaultRangeMs（#43）', () => {
     expect(defaultRangeMs(500)).toBe(1500)
     expect(defaultRangeMs(100)).toBe(1000)
     expect(defaultRangeMs(null)).toBe(1000)
+  })
+})
+
+describe('インタフェースの定義と照らし合わせる（#123）', () => {
+  const interfaces = parseInterfaces({
+    messages: {
+      Start: { fields: { cmd: { type: 'string', values: ['start', 'reset'] }, seq: { type: 'integer', optional: true } } },
+      Status: { fields: { status: { type: 'string', values: ['idle', 'running'] } } },
+    },
+  })
+  const scenario = (when: unknown[], then: unknown[]) => ({ ...example(), given: [], when, then })
+  const run = (data: unknown, defs: InterfaceLoad | null = interfaces) => validateScenario(data, arch(), defs)
+
+  it('msg と fields で書くと、種類のキーを付けた JSON になる。定義に合っていれば注意なし', () => {
+    const { scenario: s, issues } = run(scenario(
+      [{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'start' } } }],
+      [{ expect: { from: 'gw', to: 'ctrl', msg: 'Status', fields: { status: 'running' } } }],
+    ))
+    expect(issues).toEqual([])
+    expect(s!.when[0]).toMatchObject({ op: 'send', data: { json: { msg: 'Start', cmd: 'start' } } })
+    expect(s!.then[0]).toMatchObject({ op: 'expect', data: { json: { msg: 'Status', status: 'running' } } })
+  })
+
+  it('定義に合わないときは注意（実行はできる）。expect は書いた部分だけ比べる', () => {
+    const { scenario: s, issues } = run(scenario(
+      [{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'go', extra: 1 } } }],
+      [
+        { expect: { from: 'gw', to: 'ctrl', msg: 'Stat' } },
+        { expect: { from: 'gw', to: 'ctrl', json: { msg: 'Status', status: 'stopped' } } },
+        { expect: { from: 'gw', to: 'ctrl', msg: 'Status' } },
+      ],
+    ))
+    expect(s).not.toBeNull()
+    expect(errorsOf(issues)).toEqual([])
+    expect(issues.map(formatIssue)).toEqual([
+      'when の 1 番目（send）: 「Start」の cmd は "start" / "reset" のどれかです（"go"）',
+      'when の 1 番目（send）: 項目「extra」は「Start」の定義にありません',
+      'then の 1 番目（expect）: メッセージ「Stat」は定義にありません',
+      'then の 2 番目（expect）: 「Status」の status は "idle" / "running" のどれかです（"stopped"）',
+    ])
+  })
+
+  it('send は必須の項目がないと注意する', () => {
+    const { issues } = run(scenario([{ send: { from: 'ctrl', to: 'gw', msg: 'Start' } }], [{ expect: { to: 'ctrl' } }]))
+    expect(issues.map(formatIssue)).toEqual(['when の 1 番目（send）: 「Start」の必須の項目「cmd」がありません'])
+  })
+
+  it('書き方の誤りは誤りにする', () => {
+    const errs = (step: Record<string, unknown>) => errorsOf(run(scenario([{ send: { from: 'ctrl', to: 'gw', ...step } }], [{ expect: { to: 'ctrl' } }])).issues).map(i => i.message)
+    expect(errs({ fields: { cmd: 'start' } })).toEqual(['fields を書くときは、msg にメッセージの名前を書いてください'])
+    expect(errs({ msg: 'Start', text: 'x' })).toEqual(['msg と text は同時に書けません（データはどれか1つの書き方で書いてください）'])
+    expect(errs({ msg: 'Start', fields: [1] })).toEqual(['fields は「項目: 値」の形で書いてください（例 { cmd: unlock }）'])
+    expect(errs({ msg: 'Start', fields: { msg: 'x' } })).toEqual(['fields に「msg」は書けません（メッセージの種類は msg に書きます）'])
+  })
+
+  it('定義ファイルがないときは、照らし合わせられないことを注意する。定義ファイルの誤りも注意で知らせる', () => {
+    const data = scenario([{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'start' } } }], [{ expect: { to: 'ctrl' } }])
+    expect(run(data, null).issues.map(formatIssue)).toEqual(['when の 1 番目（send）: メッセージ「Start」を定義と照らし合わせられません（interfaces.yaml がありません）'])
+    const broken = parseInterfaces({ messages: { Start: { fields: { cmd: { type: 'string', values: ['start'] } } } }, extra: 1 })
+    expect(run(data, broken).issues.map(formatIssue)).toEqual(['interfaces.yaml に誤りがあります（誤りのある定義は使いません）: 使えない項目があります: extra（使えるのは key, messages）'])
+  })
+
+  it('種類のキーを持たない json や text は、定義の対象外（注意しない）', () => {
+    expect(run(example()).issues).toEqual([])
   })
 })

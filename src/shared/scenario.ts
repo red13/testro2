@@ -22,6 +22,7 @@
 // （send の from、expect / expect_none の to は外部のノード）。
 
 import type { Architecture, DeviceNode } from './model'
+import { checkMessage, DEFAULT_MESSAGE_KEY, INTERFACE_FILE_NAME, type InterfaceLoad, messageJson } from './interfaces'
 
 /** シナリオファイルの形式のバージョン */
 export const SCENARIO_VERSION = 1
@@ -231,6 +232,10 @@ type Ctx = {
   byName: Map<string, DeviceNode | null>
   /** ノードID の組（どちら向きでも）→ コネクションがある */
   linked: Set<string>
+  /** インタフェースの定義（#123。interfaces.yaml がなければ null） */
+  interfaces: InterfaceLoad | null
+  /** 注意（#123 の定義との照らし合わせ）。誤りがないときだけ issues に加える */
+  warnings: ScenarioIssue[]
 }
 
 const push = (ctx: Ctx, message: string) =>
@@ -263,8 +268,55 @@ const requireLink = (ctx: Ctx, a: DeviceNode | null, b: DeviceNode | null) => {
   }
 }
 
-/** data のキー（bytes / text / json）を読む。ないときは undefined */
+const warn = (ctx: Ctx, message: string) =>
+  ctx.warnings.push({ section: ctx.section, index: ctx.index, op: ctx.op, level: 'warning', message })
+
+/**
+ * JSON のデータを、インタフェースの定義（#123）と照らし合わせて注意を記録する。
+ * 種類のキーを持つオブジェクトだけを調べる。partial は expect などの「書いた部分だけ比べる」とき
+ */
+const checkWithInterfaces = (ctx: Ctx, value: JsonValue, partial: boolean) => {
+  const key = ctx.interfaces?.set?.key ?? DEFAULT_MESSAGE_KEY
+  if (!isObject(value) || !(key in value)) return
+  if (!ctx.interfaces?.set) {
+    warn(ctx, `メッセージ「${String(value[key])}」を定義と照らし合わせられません（${INTERFACE_FILE_NAME} がありません）`)
+    return
+  }
+  for (const p of checkMessage(ctx.interfaces.set, value, partial)) warn(ctx, p)
+}
+
+/**
+ * msg と fields（#123）で書いたデータを読み、JSON のデータにする（{ [key]: msg, ...fields }）。
+ * 定義に合わない点は注意にする
+ */
+const readMessage = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean): DataSpec | null => {
+  const others = DATA_KEYS.filter(k => k in obj)
+  if (others.length > 0) {
+    push(ctx, `msg と ${others.join(', ')} は同時に書けません（データはどれか1つの書き方で書いてください）`)
+    return null
+  }
+  if (!isNonEmptyString(obj.msg)) {
+    push(ctx, obj.msg === undefined ? 'fields を書くときは、msg にメッセージの名前を書いてください' : 'msg にはメッセージの名前を書いてください')
+    return null
+  }
+  const fields = obj.fields ?? {}
+  if (!isObject(fields)) {
+    push(ctx, 'fields は「項目: 値」の形で書いてください（例 { cmd: unlock }）')
+    return null
+  }
+  const key = ctx.interfaces?.set?.key ?? DEFAULT_MESSAGE_KEY
+  if (key in fields) {
+    push(ctx, `fields に「${key}」は書けません（メッセージの種類は msg に書きます）`)
+    return null
+  }
+  const json = messageJson(key, obj.msg, fields as Record<string, JsonValue>)
+  checkWithInterfaces(ctx, json, allowWildcard)
+  return { json }
+}
+
+/** data のキー（bytes / text / json、または msg と fields）を読む。ないときは undefined */
 const readData = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean): DataSpec | undefined | null => {
+  if ('msg' in obj || 'fields' in obj) return readMessage(ctx, obj, allowWildcard)
   const keys = DATA_KEYS.filter(k => k in obj)
   if (keys.length === 0) return undefined
   if (keys.length > 1) {
@@ -297,6 +349,7 @@ const readData = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean
     push(ctx, 'json に値を書いてください')
     return null
   }
+  checkWithInterfaces(ctx, value as JsonValue, allowWildcard)
   return { json: value as JsonValue }
 }
 
@@ -305,7 +358,7 @@ const checkKeys = (ctx: Ctx, obj: Record<string, unknown>, allowed: readonly str
   if (unknown.length > 0) push(ctx, `使えない項目があります: ${unknown.join(', ')}（使えるのは ${allowed.join(', ')}）`)
 }
 
-const PATTERN_KEYS = ['from', 'to', ...DATA_KEYS] as const
+const PATTERN_KEYS = ['from', 'to', ...DATA_KEYS, 'msg', 'fields'] as const
 
 /** until の条件を読む */
 const readUntil = (ctx: Ctx, v: unknown): MessagePattern | null => {
@@ -469,7 +522,7 @@ const TOP_KEYS = ['version', 'id', 'name', 'description', 'req', ...SCENARIO_SEC
  * YAML から読み込んだシナリオを、プロジェクトの構成と照らし合わせて検証する。
  * 誤りがなければ scenario を返す（誤りがあれば null）。issues には、誤りのほかに注意（level: 'warning'）も入る
  */
-export const validateScenario = (data: unknown, architecture: Architecture): ScenarioValidation => {
+export const validateScenario = (data: unknown, architecture: Architecture, interfaces: InterfaceLoad | null = null): ScenarioValidation => {
   const issues: ScenarioIssue[] = []
   if (!isObject(data)) return { scenario: null, issues: [{ message: 'シナリオは「キー: 値」の形（YAML のマップ）で書いてください' }] }
 
@@ -492,6 +545,7 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
   }
 
   const sections = {} as Record<ScenarioSection, ScenarioStep[]>
+  const warnings: ScenarioIssue[] = []
   for (const section of SCENARIO_SECTIONS) {
     sections[section] = []
     const raw = data[section]
@@ -505,7 +559,7 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
     }
     if (raw.length === 0 && section !== 'given') issues.push({ section, message: `${section} にステップを1つ以上書いてください` })
     raw.forEach((step, index) => {
-      const ctx: Ctx = { issues, section, index, op: '', byName, linked }
+      const ctx: Ctx = { issues, section, index, op: '', byName, linked, interfaces, warnings }
       const s = readStep(ctx, step)
       if (s) sections[section].push(s)
     })
@@ -514,6 +568,11 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
   if (issues.length > 0) return { scenario: null, issues }
   // 注意（#92）は、誤りがないときだけ調べる。注意があっても scenario は返す（保存・実行できる）
   issues.push(...expectNoneOrderWarnings(sections))
+  // インタフェースの定義（#123）との照らし合わせも注意。定義ファイル自体の誤りも、ここで知らせる
+  issues.push(...warnings)
+  if (interfaces && interfaces.errors.length > 0) {
+    issues.push({ level: 'warning', message: `${INTERFACE_FILE_NAME} に誤りがあります（誤りのある定義は使いません）: ${interfaces.errors.join(' / ')}` })
+  }
   return {
     scenario: {
       version: SCENARIO_VERSION,
