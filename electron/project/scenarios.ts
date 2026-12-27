@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { load } from 'js-yaml'
 import type { Architecture } from '../../src/shared/model'
+import type { InterfaceLoad } from '../../src/shared/interfaces'
 import {
   SCENARIO_DIR_NAME,
   SCENARIO_SECTIONS,
@@ -20,7 +21,7 @@ export const scenarioDir = (projectFile: string): string => path.join(path.dirna
 const isScenarioFile = (name: string) => /\.ya?ml$/i.test(name)
 
 /** YAML の文字列を読み、プロジェクトの構成と照らし合わせて検証する */
-export const parseScenarioText = (text: string, architecture: Architecture): ScenarioValidation => {
+export const parseScenarioText = (text: string, architecture: Architecture, interfaces: InterfaceLoad | null = null): ScenarioValidation => {
   let data: unknown
   try {
     data = load(text)
@@ -30,7 +31,7 @@ export const parseScenarioText = (text: string, architecture: Architecture): Sce
     if (typeof e.mark?.line === 'number') issue.line = e.mark.line + 1
     return { scenario: null, issues: [issue] }
   }
-  return validateScenario(data, architecture)
+  return validateScenario(data, architecture, interfaces)
 }
 
 /**
@@ -45,7 +46,7 @@ const fileIn = (dir: string, file: string): string => {
 }
 
 /** フォルダの中のシナリオの一覧（ファイル名順）。フォルダがなければ空 */
-export const listScenarios = (dir: string, architecture: Architecture): ScenarioSummary[] => {
+export const listScenarios = (dir: string, architecture: Architecture, interfaces: InterfaceLoad | null = null): ScenarioSummary[] => {
   let files: string[]
   try {
     files = fs.readdirSync(dir).filter(f => isScenarioFile(f) && !f.startsWith('.') && fs.statSync(path.join(dir, f)).isFile())
@@ -62,7 +63,7 @@ export const listScenarios = (dir: string, architecture: Architecture): Scenario
     } catch (err) {
       return { file, id: null, name: null, req: [], steps: 0, issues: [{ message: `読み込めません: ${(err as Error).message}` }] }
     }
-    const { scenario, issues } = parseScenarioText(text, architecture)
+    const { scenario, issues } = parseScenarioText(text, architecture, interfaces)
     // 誤りがあっても、読めた範囲の名前・id は一覧に出す
     const raw = scenario ?? (safeLoad(text) as Record<string, unknown> | null)
     const str = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : null)

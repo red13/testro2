@@ -166,7 +166,7 @@ describe('ライブラリの紐付け', () => {
     expect(resolved.nodes[0].device.library).toEqual({ path: path.join(os.tmpdir(), 'lib', 'a.a'), waitDebugger: true })
   })
 
-  it('スタブ（#111）を保存・読み込みできる。外部のノードだけ。消したノードを指すルールは取り除く', () => {
+  it('スタブ（#111）・モデル（#122）を保存・読み込みできる。消したノードを指すルールは取り除く', () => {
     const ext = (stub: unknown, role = 'external') => ({
       nodes: [{ ...node('a', 'A'), role, device: { kind: 'Sensor', host: '127.0.0.1', port: 0, stub } }, node('b', 'B')],
       connections: [],
@@ -177,8 +177,33 @@ describe('ライブラリの紐付け', () => {
     ]
     const ok = validateArchitecture(ext(stub))
     expect(ok.ok && parseProjectFile(serializeProject(ok.architecture)).nodes[0].device.stub).toEqual([stub[0]])
-    expect(firstError(ext(stub, 'target'))).toMatch(/device\.stub は外部のノードにだけ設定できます/)
+    // テスト対象のノードにも設定できる（モデル、#122）。ただしライブラリとは同時に設定できない
+    const target = validateArchitecture(ext(stub, 'target'))
+    expect(target.ok && target.architecture.nodes[0].device.stub).toEqual([stub[0]])
+    const both = ext(stub, 'target') as { nodes: { device: Record<string, unknown> }[] }
+    both.nodes[0].device.library = { path: 'lib/a.a' }
+    expect(firstError(both)).toMatch(/ライブラリ（device\.library）とルール（device\.stub）は同時に設定できません/)
+    // 受信したら送信（#122）。送るデータを省略すると転送
+    const send = [
+      { type: 'send', from: 'b', when: { text: 'door=unlock' }, to: 'b', send: { text: 'unlock' } },
+      { type: 'send', to: 'b' },
+    ]
+    const sent = validateArchitecture(ext(send, 'target'))
+    expect(sent.ok && parseProjectFile(serializeProject(sent.architecture)).nodes[0].device.stub).toEqual(send)
+    expect(firstError(ext([{ type: 'send', send: { text: 'x' } }]))).toMatch(/stub\[0\]\.to が文字列ではありません/)
+    expect(firstError(ext([{ type: 'nope' }]))).toMatch(/type は reply \/ send \/ every のどれか/)
     expect(firstError(ext([{ type: 'every', periodMs: -1, to: 'b', send: { text: 'x' } }]))).toMatch(/nodes\[0\]\.device\.stub\[0\]\.periodMs は 1 以上の整数/)
+  })
+
+  it('コネクションの遅延（#125）を保存・読み込みできる。0 は書かない。範囲外はエラー', () => {
+    const arch = (delayMs: unknown) => ({ nodes: [node('a', 'A'), node('b', 'B')], connections: [{ ...conn('c', 'a', 'b'), transport: 'queue', delayMs }] })
+    const ok = validateArchitecture(arch(5))
+    expect(ok.ok && parseProjectFile(serializeProject(ok.architecture)).connections[0].delayMs).toBe(5)
+    const zero = validateArchitecture(arch(0))
+    expect(zero.ok && 'delayMs' in zero.architecture.connections[0]).toBe(false)
+    expect(firstError(arch(-1))).toMatch(/connections\[0\]\.delayMs は 0〜60000 の整数（ms）です/)
+    expect(firstError(arch(1.5))).toMatch(/delayMs は 0〜60000/)
+    expect(firstError(arch(60001))).toMatch(/delayMs は 0〜60000/)
   })
 
   it('ライブラリを指定していないノードには library が付かない', () => {

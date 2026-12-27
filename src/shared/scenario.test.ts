@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Architecture, DeviceNode, NodeRole } from './model'
+import { type InterfaceLoad, parseInterfaces } from './interfaces'
 import {
   type ScenarioIssue,
   type ScenarioOutcome,
@@ -112,7 +113,7 @@ describe('validateScenario', () => {
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw' } })).message).toMatch(/送るデータ/)
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw', text: 'a', bytes: '01' } })).message).toMatch(/どれか1つだけ/)
     expect(issuesOf(withWhen({ send: { form: 'ctrl', to: 'gw', text: 'x' } })).map(i => i.message)).toEqual([
-      '使えない項目があります: form（使えるのは from, to, bytes, text, json）',
+      '使えない項目があります: form（使えるのは from, to, bytes, text, json, msg, fields）',
       'from にノード名を書いてください',
     ])
     expect(only(withWhen({ send: { from: 'ctrl', to: 'gw', bytes: '01 **' } })).message).toMatch(/send の bytes には \*\* を使えません/)
@@ -385,5 +386,123 @@ describe('defaultRangeMs（#43）', () => {
     expect(defaultRangeMs(500)).toBe(1500)
     expect(defaultRangeMs(100)).toBe(1000)
     expect(defaultRangeMs(null)).toBe(1000)
+  })
+})
+
+describe('インタフェースの定義と照らし合わせる（#123）', () => {
+  const interfaces = parseInterfaces({
+    messages: {
+      Start: { fields: { cmd: { type: 'string', values: ['start', 'reset'] }, seq: { type: 'integer', optional: true } } },
+      Status: { fields: { status: { type: 'string', values: ['idle', 'running'] } } },
+    },
+  })
+  const scenario = (when: unknown[], then: unknown[]) => ({ ...example(), given: [], when, then })
+  const run = (data: unknown, defs: InterfaceLoad | null = interfaces) => validateScenario(data, arch(), defs)
+
+  it('msg と fields で書くと、種類のキーを付けた JSON になる。定義に合っていれば注意なし', () => {
+    const { scenario: s, issues } = run(scenario(
+      [{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'start' } } }],
+      [{ expect: { from: 'gw', to: 'ctrl', msg: 'Status', fields: { status: 'running' } } }],
+    ))
+    expect(issues).toEqual([])
+    expect(s!.when[0]).toMatchObject({ op: 'send', data: { json: { msg: 'Start', cmd: 'start' } } })
+    expect(s!.then[0]).toMatchObject({ op: 'expect', data: { json: { msg: 'Status', status: 'running' } } })
+  })
+
+  it('定義に合わないときは注意（実行はできる）。expect は書いた部分だけ比べる', () => {
+    const { scenario: s, issues } = run(scenario(
+      [{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'go', extra: 1 } } }],
+      [
+        { expect: { from: 'gw', to: 'ctrl', msg: 'Stat' } },
+        { expect: { from: 'gw', to: 'ctrl', json: { msg: 'Status', status: 'stopped' } } },
+        { expect: { from: 'gw', to: 'ctrl', msg: 'Status' } },
+      ],
+    ))
+    expect(s).not.toBeNull()
+    expect(errorsOf(issues)).toEqual([])
+    expect(issues.map(formatIssue)).toEqual([
+      'when の 1 番目（send）: 「Start」の cmd は "start" / "reset" のどれかです（"go"）',
+      'when の 1 番目（send）: 項目「extra」は「Start」の定義にありません',
+      'then の 1 番目（expect）: メッセージ「Stat」は定義にありません',
+      'then の 2 番目（expect）: 「Status」の status は "idle" / "running" のどれかです（"stopped"）',
+    ])
+  })
+
+  it('send は必須の項目がないと注意する', () => {
+    const { issues } = run(scenario([{ send: { from: 'ctrl', to: 'gw', msg: 'Start' } }], [{ expect: { to: 'ctrl' } }]))
+    expect(issues.map(formatIssue)).toEqual(['when の 1 番目（send）: 「Start」の必須の項目「cmd」がありません'])
+  })
+
+  it('書き方の誤りは誤りにする', () => {
+    const errs = (step: Record<string, unknown>) => errorsOf(run(scenario([{ send: { from: 'ctrl', to: 'gw', ...step } }], [{ expect: { to: 'ctrl' } }])).issues).map(i => i.message)
+    expect(errs({ fields: { cmd: 'start' } })).toEqual(['fields を書くときは、msg にメッセージの名前を書いてください'])
+    expect(errs({ msg: 'Start', text: 'x' })).toEqual(['msg と text は同時に書けません（データはどれか1つの書き方で書いてください）'])
+    expect(errs({ msg: 'Start', fields: [1] })).toEqual(['fields は「項目: 値」の形で書いてください（例 { cmd: unlock }）'])
+    expect(errs({ msg: 'Start', fields: { msg: 'x' } })).toEqual(['fields に「msg」は書けません（メッセージの種類は msg に書きます）'])
+  })
+
+  it('定義ファイルがないときは、照らし合わせられないことを注意する。定義ファイルの誤りも注意で知らせる', () => {
+    const data = scenario([{ send: { from: 'ctrl', to: 'gw', msg: 'Start', fields: { cmd: 'start' } } }], [{ expect: { to: 'ctrl' } }])
+    expect(run(data, null).issues.map(formatIssue)).toEqual(['when の 1 番目（send）: メッセージ「Start」を定義と照らし合わせられません（interfaces.yaml がありません）'])
+    const broken = parseInterfaces({ messages: { Start: { fields: { cmd: { type: 'string', values: ['start'] } } } }, extra: 1 })
+    expect(run(data, broken).issues.map(formatIssue)).toEqual(['interfaces.yaml に誤りがあります（誤りのある定義は使いません）: 使えない項目があります: extra（使えるのは key, messages）'])
+  })
+
+  it('種類のキーを持たない json や text は、定義の対象外（注意しない）', () => {
+    expect(run(example()).issues).toEqual([])
+  })
+})
+
+describe('故障の注入（#124）', () => {
+  const run = (steps: unknown[]) => validateScenario({ ...example(), given: [], when: steps, then: [{ expect: { to: 'ctrl' } }] }, arch())
+  const errs = (step: unknown) => errorsOf(run([step]).issues).map(i => i.message)
+
+  it('コネクションとノードの故障、回復を読む', () => {
+    const { scenario, issues } = run([
+      { fault: { connection: ['gw', 'ctrl'], drop: 'all' } },
+      { fault: { connection: ['ctrl', 'gw'], drop: 2 } },
+      { fault: { connection: ['gw', 'alarm'], corrupt: 1 } },
+      { fault: { connection: ['gw', 'alarm'], delay: '2s' } },
+      { fault: { node: 'gw', stop: true } },
+      { recover: { connection: ['alarm', 'gw'] } },
+      { recover: { node: 'gw' } },
+      { recover: {} },
+    ])
+    expect(issues).toEqual([])
+    expect(scenario!.when).toEqual([
+      { op: 'fault', connection: ['gw', 'ctrl'], drop: 'all' },
+      { op: 'fault', connection: ['ctrl', 'gw'], drop: 2 },
+      { op: 'fault', connection: ['gw', 'alarm'], corrupt: 1 },
+      { op: 'fault', connection: ['gw', 'alarm'], delayMs: 2000 },
+      { op: 'fault', node: 'gw', stop: true },
+      { op: 'recover', connection: ['alarm', 'gw'] },
+      { op: 'recover', node: 'gw' },
+      { op: 'recover' },
+    ])
+    expect(scenario!.when.map(describeStep)).toEqual([
+      'fault gw — ctrl 欠落（すべて）', 'fault ctrl — gw 欠落（次の 2 件）', 'fault gw — alarm 化け（次の 1 件）',
+      'fault gw — alarm 遅延 +2000ms', 'fault gw 停止', 'recover alarm — gw', 'recover gw', 'recover すべて',
+    ])
+  })
+
+  it('書き方の誤りを見つける', () => {
+    expect(errs({ fault: { drop: 'all' } })).toEqual(['fault には connection（コネクションの両端）か node（ノード）を書いてください'])
+    expect(errs({ fault: { connection: ['gw'], drop: 'all' } })).toEqual(['connection には、コネクションの両端のノード名を2つ書いてください（例 connection: [CGW, ZoneRear]）'])
+    expect(errs({ fault: { connection: ['ctrl', 'alarm'], drop: 'all' } })).toEqual(['ノード「ctrl」と「alarm」の間にコネクションがありません'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'] } })).toEqual(['fault には、起こす故障を1つ書いてください（コネクションは drop / corrupt / delay、ノードは stop）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], drop: 'all', corrupt: 1 } })).toEqual(['fault に書ける故障は1つだけです（drop, corrupt があります。複数の故障は fault を分けて書いてください）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], drop: 0 } })).toEqual(['drop は all（解くまですべて）か、1 以上の整数（次の N 件）で書いてください'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], delay: '3 cycles' } })).toEqual(['delay「3 cycles」が読めません（例 50ms / 2s）'])
+    expect(errs({ fault: { node: 'gw', drop: 'all' } })).toEqual(['ノードに起こせる故障は stop だけです（drop はコネクションに書きます）'])
+    expect(errs({ fault: { node: 'gw', stop: false } })).toEqual(['stop は true で書いてください（再開は recover で行います）'])
+    expect(errs({ fault: { connection: ['gw', 'ctrl'], stop: true } })).toEqual(['stop はノードに起こす故障です（node: ノード名 と一緒に書いてください）'])
+    expect(errs({ recover: { node: 'nobody' } })).toEqual(['node: ノード「nobody」がプロジェクトにありません'])
+  })
+
+  it('故障・回復のステップは、expect_none の書く順番の注意（#92）に影響しない', () => {
+    const { issues } = validateScenario({ ...example(), given: [],
+      when: [{ send: { from: 'ctrl', to: 'gw', text: 'x' } }],
+      then: [{ expect_none: { to: 'alarm' } }, { fault: { node: 'gw', stop: true } }, { expect: { to: 'ctrl' } }] }, arch())
+    expect(issues).toEqual([])
   })
 })

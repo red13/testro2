@@ -22,6 +22,7 @@
 // （send の from、expect / expect_none の to は外部のノード）。
 
 import type { Architecture, DeviceNode } from './model'
+import { checkMessage, DEFAULT_MESSAGE_KEY, INTERFACE_FILE_NAME, type InterfaceLoad, messageJson } from './interfaces'
 
 /** シナリオファイルの形式のバージョン */
 export const SCENARIO_VERSION = 1
@@ -65,10 +66,28 @@ export type GroupExpect = { from?: string; to: string; data?: DataSpec }
  * 1つの受信は、グループの中の1つの expect にしか使わない
  */
 export type UnorderedStep = { op: 'unordered'; expects: GroupExpect[]; within?: Within; until?: MessagePattern }
-export type ScenarioStep = SendStep | ExpectStep | UnorderedStep
+/**
+ * 故障を起こす（#124）。コネクション（両端のノード名。順不同）かノードのどちらか1つに、1つの故障を起こす。
+ * - コネクション：drop（捨てる。'all' は解くまで、数は次の N 件）・corrupt（化かす。1 バイト目の最下位ビットを反転）・delayMs（遅延に足す）
+ * - ノード：stop（止める。受信・タイマーを呼ばず、届いたデータは捨てる。状態は残る）
+ * 故障は recover で解くか、シナリオが終わるまで続く
+ */
+export type FaultStep = {
+  op: 'fault'
+  connection?: [string, string]
+  node?: string
+  drop?: 'all' | number
+  corrupt?: 'all' | number
+  delayMs?: number
+  stop?: true
+}
+/** 故障を解く（#124）。コネクションかノードを指定する。どちらもなければすべて */
+export type RecoverStep = { op: 'recover'; connection?: [string, string]; node?: string }
+
+export type ScenarioStep = SendStep | ExpectStep | UnorderedStep | FaultStep | RecoverStep
 export type StepOp = ScenarioStep['op']
 
-export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none', 'unordered']
+export const STEP_OPS: readonly StepOp[] = ['send', 'expect', 'expect_none', 'unordered', 'fault', 'recover']
 
 export type Scenario = {
   version: typeof SCENARIO_VERSION
@@ -231,6 +250,10 @@ type Ctx = {
   byName: Map<string, DeviceNode | null>
   /** ノードID の組（どちら向きでも）→ コネクションがある */
   linked: Set<string>
+  /** インタフェースの定義（#123。interfaces.yaml がなければ null） */
+  interfaces: InterfaceLoad | null
+  /** 注意（#123 の定義との照らし合わせ）。誤りがないときだけ issues に加える */
+  warnings: ScenarioIssue[]
 }
 
 const push = (ctx: Ctx, message: string) =>
@@ -263,8 +286,55 @@ const requireLink = (ctx: Ctx, a: DeviceNode | null, b: DeviceNode | null) => {
   }
 }
 
-/** data のキー（bytes / text / json）を読む。ないときは undefined */
+const warn = (ctx: Ctx, message: string) =>
+  ctx.warnings.push({ section: ctx.section, index: ctx.index, op: ctx.op, level: 'warning', message })
+
+/**
+ * JSON のデータを、インタフェースの定義（#123）と照らし合わせて注意を記録する。
+ * 種類のキーを持つオブジェクトだけを調べる。partial は expect などの「書いた部分だけ比べる」とき
+ */
+const checkWithInterfaces = (ctx: Ctx, value: JsonValue, partial: boolean) => {
+  const key = ctx.interfaces?.set?.key ?? DEFAULT_MESSAGE_KEY
+  if (!isObject(value) || !(key in value)) return
+  if (!ctx.interfaces?.set) {
+    warn(ctx, `メッセージ「${String(value[key])}」を定義と照らし合わせられません（${INTERFACE_FILE_NAME} がありません）`)
+    return
+  }
+  for (const p of checkMessage(ctx.interfaces.set, value, partial)) warn(ctx, p)
+}
+
+/**
+ * msg と fields（#123）で書いたデータを読み、JSON のデータにする（{ [key]: msg, ...fields }）。
+ * 定義に合わない点は注意にする
+ */
+const readMessage = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean): DataSpec | null => {
+  const others = DATA_KEYS.filter(k => k in obj)
+  if (others.length > 0) {
+    push(ctx, `msg と ${others.join(', ')} は同時に書けません（データはどれか1つの書き方で書いてください）`)
+    return null
+  }
+  if (!isNonEmptyString(obj.msg)) {
+    push(ctx, obj.msg === undefined ? 'fields を書くときは、msg にメッセージの名前を書いてください' : 'msg にはメッセージの名前を書いてください')
+    return null
+  }
+  const fields = obj.fields ?? {}
+  if (!isObject(fields)) {
+    push(ctx, 'fields は「項目: 値」の形で書いてください（例 { cmd: unlock }）')
+    return null
+  }
+  const key = ctx.interfaces?.set?.key ?? DEFAULT_MESSAGE_KEY
+  if (key in fields) {
+    push(ctx, `fields に「${key}」は書けません（メッセージの種類は msg に書きます）`)
+    return null
+  }
+  const json = messageJson(key, obj.msg, fields as Record<string, JsonValue>)
+  checkWithInterfaces(ctx, json, allowWildcard)
+  return { json }
+}
+
+/** data のキー（bytes / text / json、または msg と fields）を読む。ないときは undefined */
 const readData = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean): DataSpec | undefined | null => {
+  if ('msg' in obj || 'fields' in obj) return readMessage(ctx, obj, allowWildcard)
   const keys = DATA_KEYS.filter(k => k in obj)
   if (keys.length === 0) return undefined
   if (keys.length > 1) {
@@ -297,6 +367,7 @@ const readData = (ctx: Ctx, obj: Record<string, unknown>, allowWildcard: boolean
     push(ctx, 'json に値を書いてください')
     return null
   }
+  checkWithInterfaces(ctx, value as JsonValue, allowWildcard)
   return { json: value as JsonValue }
 }
 
@@ -305,7 +376,7 @@ const checkKeys = (ctx: Ctx, obj: Record<string, unknown>, allowed: readonly str
   if (unknown.length > 0) push(ctx, `使えない項目があります: ${unknown.join(', ')}（使えるのは ${allowed.join(', ')}）`)
 }
 
-const PATTERN_KEYS = ['from', 'to', ...DATA_KEYS] as const
+const PATTERN_KEYS = ['from', 'to', ...DATA_KEYS, 'msg', 'fields'] as const
 
 /** until の条件を読む */
 const readUntil = (ctx: Ctx, v: unknown): MessagePattern | null => {
@@ -397,6 +468,104 @@ const readUnordered = (ctx: Ctx, raw: Record<string, unknown>): UnorderedStep | 
   return { op: 'unordered', expects, ...range }
 }
 
+/** 故障・回復の対象（connection: [a, b] か node: x）を読む */
+const readFaultTarget = (ctx: Ctx, body: Record<string, unknown>): { connection?: [string, string]; node?: string } | null => {
+  if (body.connection !== undefined && body.node !== undefined) {
+    push(ctx, 'connection と node は同時に書けません（どちらか1つに書いてください）')
+    return null
+  }
+  if (body.connection !== undefined) {
+    const c = body.connection
+    if (!Array.isArray(c) || c.length !== 2) {
+      push(ctx, 'connection には、コネクションの両端のノード名を2つ書いてください（例 connection: [CGW, ZoneRear]）')
+      return null
+    }
+    const a = nodeByName(ctx, 'connection', c[0])
+    const b = nodeByName(ctx, 'connection', c[1])
+    if (a && b && a.id === b.id) {
+      push(ctx, 'connection の2つのノードが同じです')
+      return null
+    }
+    requireLink(ctx, a, b)
+    return a && b ? { connection: [a.name, b.name] } : null
+  }
+  if (body.node !== undefined) {
+    const n = nodeByName(ctx, 'node', body.node)
+    return n ? { node: n.name } : null
+  }
+  return {}
+}
+
+const FAULT_KEYS = ['connection', 'node', 'drop', 'corrupt', 'delay', 'stop'] as const
+const CONNECTION_FAULTS = ['drop', 'corrupt', 'delay'] as const
+
+/** 捨てる・化かす件数（'all' か 1 以上の整数） */
+const readCount = (ctx: Ctx, key: string, v: unknown): 'all' | number | null => {
+  if (v === 'all') return 'all'
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 1) return v
+  push(ctx, `${key} は all（解くまですべて）か、1 以上の整数（次の N 件）で書いてください`)
+  return null
+}
+
+/**
+ * 故障（#124）を読む。
+ *   - fault: { connection: [CGW, ZoneRear], drop: all }
+ *   - fault: { connection: [CGW, ZoneRear], delay: 50ms }
+ *   - fault: { node: ZoneRear, stop: true }
+ */
+const readFault = (ctx: Ctx, body: Record<string, unknown>): FaultStep | null => {
+  const before = ctx.issues.length
+  checkKeys(ctx, body, FAULT_KEYS)
+  const target = readFaultTarget(ctx, body)
+  if (target && !target.connection && !target.node) {
+    push(ctx, 'fault には connection（コネクションの両端）か node（ノード）を書いてください')
+    return null
+  }
+  const actions = [...CONNECTION_FAULTS, 'stop'].filter(k => k in body)
+  if (actions.length !== 1) {
+    push(ctx, actions.length === 0
+      ? 'fault には、起こす故障を1つ書いてください（コネクションは drop / corrupt / delay、ノードは stop）'
+      : `fault に書ける故障は1つだけです（${actions.join(', ')} があります。複数の故障は fault を分けて書いてください）`)
+    return null
+  }
+  const action = actions[0]
+  if (!target) return null
+  if (target.node && action !== 'stop') {
+    push(ctx, `ノードに起こせる故障は stop だけです（${action} はコネクションに書きます）`)
+    return null
+  }
+  if (target.connection && action === 'stop') {
+    push(ctx, 'stop はノードに起こす故障です（node: ノード名 と一緒に書いてください）')
+    return null
+  }
+  const step: FaultStep = { op: 'fault', ...target }
+  if (action === 'stop') {
+    if (body.stop !== true) push(ctx, 'stop は true で書いてください（再開は recover で行います）')
+    else step.stop = true
+  } else if (action === 'delay') {
+    const w = parseWithin(body.delay)
+    if (!w || w.unit !== 'ms') push(ctx, `delay「${String(body.delay)}」が読めません（例 50ms / 2s）`)
+    else step.delayMs = w.value
+  } else {
+    const count = readCount(ctx, action, body[action])
+    if (count !== null) step[action as 'drop' | 'corrupt'] = count
+  }
+  return ctx.issues.length > before ? null : step
+}
+
+/**
+ * 故障を解く（#124）。
+ *   - recover: { connection: [CGW, ZoneRear] }
+ *   - recover: { node: ZoneRear }
+ *   - recover: {}      # すべて
+ */
+const readRecover = (ctx: Ctx, body: Record<string, unknown>): RecoverStep | null => {
+  const before = ctx.issues.length
+  checkKeys(ctx, body, ['connection', 'node'])
+  const target = readFaultTarget(ctx, body)
+  return !target || ctx.issues.length > before ? null : { op: 'recover', ...target }
+}
+
 const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
   if (isObject(raw) && 'unordered' in raw) return readUnordered(ctx, raw)
   if (!isObject(raw) || Object.keys(raw).length !== 1) {
@@ -414,6 +583,8 @@ const readStep = (ctx: Ctx, raw: unknown): ScenarioStep | null => {
     push(ctx, `${op} の中身を { ... } の形で書いてください`)
     return null
   }
+  if (op === 'fault') return readFault(ctx, body)
+  if (op === 'recover') return readRecover(ctx, body)
   const before = ctx.issues.length
 
   if (op === 'send') {
@@ -457,7 +628,7 @@ export const expectNoneOrderWarnings = (sections: Record<ScenarioSection, Scenar
     sections[section].forEach((step, index) => {
       if (step.op === 'send') afterExpect = false
       else if (step.op === 'expect' || step.op === 'unordered') afterExpect = true
-      else if (afterExpect) warnings.push({ section, index, op: step.op, level: 'warning', message: EXPECT_NONE_ORDER_WARNING })
+      else if (step.op === 'expect_none' && afterExpect) warnings.push({ section, index, op: step.op, level: 'warning', message: EXPECT_NONE_ORDER_WARNING })
     })
   }
   return warnings
@@ -469,7 +640,7 @@ const TOP_KEYS = ['version', 'id', 'name', 'description', 'req', ...SCENARIO_SEC
  * YAML から読み込んだシナリオを、プロジェクトの構成と照らし合わせて検証する。
  * 誤りがなければ scenario を返す（誤りがあれば null）。issues には、誤りのほかに注意（level: 'warning'）も入る
  */
-export const validateScenario = (data: unknown, architecture: Architecture): ScenarioValidation => {
+export const validateScenario = (data: unknown, architecture: Architecture, interfaces: InterfaceLoad | null = null): ScenarioValidation => {
   const issues: ScenarioIssue[] = []
   if (!isObject(data)) return { scenario: null, issues: [{ message: 'シナリオは「キー: 値」の形（YAML のマップ）で書いてください' }] }
 
@@ -492,6 +663,7 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
   }
 
   const sections = {} as Record<ScenarioSection, ScenarioStep[]>
+  const warnings: ScenarioIssue[] = []
   for (const section of SCENARIO_SECTIONS) {
     sections[section] = []
     const raw = data[section]
@@ -505,7 +677,7 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
     }
     if (raw.length === 0 && section !== 'given') issues.push({ section, message: `${section} にステップを1つ以上書いてください` })
     raw.forEach((step, index) => {
-      const ctx: Ctx = { issues, section, index, op: '', byName, linked }
+      const ctx: Ctx = { issues, section, index, op: '', byName, linked, interfaces, warnings }
       const s = readStep(ctx, step)
       if (s) sections[section].push(s)
     })
@@ -514,6 +686,11 @@ export const validateScenario = (data: unknown, architecture: Architecture): Sce
   if (issues.length > 0) return { scenario: null, issues }
   // 注意（#92）は、誤りがないときだけ調べる。注意があっても scenario は返す（保存・実行できる）
   issues.push(...expectNoneOrderWarnings(sections))
+  // インタフェースの定義（#123）との照らし合わせも注意。定義ファイル自体の誤りも、ここで知らせる
+  issues.push(...warnings)
+  if (interfaces && interfaces.errors.length > 0) {
+    issues.push({ level: 'warning', message: `${INTERFACE_FILE_NAME} に誤りがあります（誤りのある定義は使いません）: ${interfaces.errors.join(' / ')}` })
+  }
   return {
     scenario: {
       version: SCENARIO_VERSION,
@@ -783,8 +960,20 @@ const describeRange = (step: { within?: Within; until?: MessagePattern }): strin
     : step.until ? ` until ${describePattern(step.until)}` : ''
 
 /** ステップの要約（画面・結果ファイル用） */
+/** 故障・回復の対象の説明 */
+const describeFaultTarget = (step: FaultStep | RecoverStep) =>
+  (step.connection ? `${step.connection[0]} — ${step.connection[1]}` : step.node ?? 'すべて')
+
 export const describeStep = (step: ScenarioStep): string => {
   if (step.op === 'send') return `send ${step.from} → ${step.to} ${describeData(step.data)}`
+  if (step.op === 'fault') {
+    const what = step.stop ? '停止'
+      : step.delayMs !== undefined ? `遅延 +${step.delayMs}ms`
+        : step.drop !== undefined ? `欠落（${step.drop === 'all' ? 'すべて' : `次の ${step.drop} 件`}）`
+          : `化け（${step.corrupt === 'all' ? 'すべて' : `次の ${step.corrupt} 件`}）`
+    return `fault ${describeFaultTarget(step)} ${what}`
+  }
+  if (step.op === 'recover') return `recover ${describeFaultTarget(step)}`
   if (step.op === 'unordered') {
     return `unordered [${step.expects.map(e => `expect ${describeCondition(e)}`).join('; ')}]${describeRange(step)}`
   }
