@@ -12,6 +12,8 @@ import {
 import type { Architecture } from '../../src/shared/model'
 import { parseProjectFile, resolveLibraryPaths } from '../project/store'
 import { listScenarios, parseScenarioText, readScenario, scenarioDir } from '../project/scenarios'
+import { loadInterfaces } from '../project/interfaces'
+import type { InterfaceLoad } from '../../src/shared/interfaces'
 import { pruneResults, resultsDir, saveResult } from '../project/results'
 import { toJUnitXml } from './junit'
 
@@ -163,7 +165,9 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
   }
 
   const dir = scenarioDir(projectFile)
-  const summaries = listScenarios(dir, architecture)
+  // インタフェースの定義（#123）。シナリオの検証に使う（流れたデータの確認は、実行の処理（sim）が行う）
+  const interfaces = loadInterfaces(projectFile)
+  const summaries = listScenarios(dir, architecture, interfaces)
   const known = new Set(summaries.map(s => s.file))
   const targets = parsed.scenarios.length > 0 ? parsed.scenarios : summaries.map(s => s.file)
   if (targets.length === 0) {
@@ -175,7 +179,7 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
   const entries: CliEntry[] = []
   const resultDir = resultsDir(projectFile)
   for (const file of targets) {
-    const entry = await runOne(file, known.has(file), dir, resultDir, architecture, sim, options.historyLimit)
+    const entry = await runOne(file, known.has(file), dir, resultDir, architecture, interfaces, sim, options.historyLimit)
     entries.push(entry)
     for (const line of formatEntry(entry)) io.out(line)
   }
@@ -198,14 +202,14 @@ export const runCommand = async (args: string[], options: RunCommandOptions): Pr
 }
 
 const runOne = async (file: string, exists: boolean, dir: string, resultDir: string, architecture: Architecture,
-  sim: ScenarioExecutor, historyLimit?: number): Promise<CliEntry> => {
+  interfaces: InterfaceLoad | null, sim: ScenarioExecutor, historyLimit?: number): Promise<CliEntry> => {
   if (!exists) return { file, error: `シナリオが見つかりません: ${path.join(dir, file)}` }
   let source: string
   let issues: ScenarioIssue[]
   let scenario: Scenario | null
   try {
     source = readScenario(dir, file)
-    ;({ scenario, issues } = parseScenarioText(source, architecture))
+    ;({ scenario, issues } = parseScenarioText(source, architecture, interfaces))
   } catch (err) {
     return { file, error: `シナリオを読み込めません: ${(err as Error).message}` }
   }

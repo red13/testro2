@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createSimHandlers, decideMode, type SimHandlers } from './handlers'
 import { toHex } from '../../src/shared/payload'
 import { createConnection, createDeviceNode, type SimConfig, type SimEvent } from '../../src/shared/model'
+import { parseInterfaces } from '../../src/shared/interfaces'
 
 // IPC から呼ばれる処理と、通信ログファイルの出力（実際に TCP で通信する）
 
@@ -196,6 +197,32 @@ describe('内部キュー方式（仮想時間）', () => {
     const received = events.find(e => e.type === 'received')!
     expect(received.vt).toBeGreaterThan(-1)
     expect((received as { from: string }).from).toBe(config.nodes[0].id)
+  })
+
+  it('送ったデータがインタフェースの定義（#123）に合わなければ、送ったノードの注意として通信ログに出す', async () => {
+    const { config, c1 } = queueDevices()
+    const interfaces = parseInterfaces({ messages: { Door: { fields: { cmd: { type: 'string', values: ['lock', 'unlock'] } } } } })
+    const checked = createSimHandlers(e => events.push(structuredClone(e)), { logDir: () => null, interfaces: () => interfaces })
+    try {
+      await checked.start(config)
+      await checked.send(c1.id, { text: '{"msg":"Door","cmd":"open"}' })
+      await checked.send(c1.id, { text: '{"msg":"Door","cmd":"lock"}' })
+      await checked.send(c1.id, { text: 'PING' })
+    } finally {
+      await checked.stop()
+    }
+    expect(events.filter(e => e.type === 'error')).toMatchObject([
+      { type: 'error', nodeId: config.nodes[0].id, message: '注意（インタフェース）: 「Door」の cmd は "lock" / "unlock" のどれかです（"open"）' },
+    ])
+  })
+
+  it('インタフェースの定義ファイルに誤りがあれば、開始したときに通信ログで知らせる（#123）', async () => {
+    const { config } = queueDevices()
+    const checked = createSimHandlers(e => events.push(structuredClone(e)), { logDir: () => null, interfaces: () => parseInterfaces({ messages: 1 }) })
+    await checked.start(config)
+    await checked.stop()
+    expect(events.filter(e => e.type === 'error').map(e => (e as { message: string }).message))
+      .toEqual(['注意（インタフェース）: interfaces.yaml に誤りがあります（誤りのある定義は使いません）: messages に、メッセージを「名前: { fields: ... }」の形で書いてください'])
   })
 
   it('仮想時間は実時間に合わせて進む', async () => {

@@ -11,6 +11,7 @@ import { VirtualEngine } from '../engine/engine'
 import { stubBehaviors, stubNodes } from '../engine/stub'
 import { runScenario } from './scenarioRunner'
 import type { Scenario, ScenarioRunResult } from '../../src/shared/scenario'
+import { checkBytes, INTERFACE_FILE_NAME, type InterfaceLoad } from '../../src/shared/interfaces'
 
 const isArray = (v: unknown): v is unknown[] => Array.isArray(v)
 
@@ -20,6 +21,8 @@ export type SimHandlerOptions = {
   manager?: SimManager
   /** ライブラリのリンクに使う gcc と、実行ファイルを置くフォルダ */
   library?: () => LibraryOptions
+  /** インタフェースの定義（#123）。流れたデータを定義と照らし合わせ、合わなければ通信ログで知らせる */
+  interfaces?: () => InterfaceLoad | null
 }
 
 /**
@@ -54,9 +57,26 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
   /** 実行中のシナリオの中断（実行していなければ null） */
   let scenarioAbort: AbortController | null = null
 
+  /** 実行中に使うインタフェースの定義（#123。Start・シナリオの実行のたびに読み直す） */
+  let interfaces: InterfaceLoad | null = null
+
   const emit = (e: SimEvent) => {
     log?.event(e)
     notify(e)
+    // 送られたデータが定義に合わなければ、送ったノードの注意として通信ログに出す（実行は止めない）
+    if (e.type === 'sent' && interfaces?.set) {
+      for (const p of checkBytes(interfaces.set, e.bytes)) {
+        emit({ type: 'error', at: e.at, ...(e.vt !== undefined ? { vt: e.vt } : {}), nodeId: e.from, message: `注意（インタフェース）: ${p}` })
+      }
+    }
+  }
+
+  /** 定義を読み直す。定義ファイルに誤りがあれば、通信ログで知らせる */
+  const loadInterfaceSet = () => {
+    interfaces = options.interfaces?.() ?? null
+    if (interfaces && interfaces.errors.length > 0) {
+      emit({ type: 'error', at: now(), vt: 0, message: `注意（インタフェース）: ${INTERFACE_FILE_NAME} に誤りがあります（誤りのある定義は使いません）: ${interfaces.errors.join(' / ')}` })
+    }
   }
 
   const closeLog = (vt?: number) => {
@@ -115,6 +135,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
 
       const dir = options.logDir?.() ?? null
       if (dir) log = new LogWriter(dir, config, Date.now(), { virtualTime: nextMode === 'virtual' })
+      loadInterfaceSet()
 
       if (nextMode === 'tcp' && libraryTargets(config).length > 0) {
         log?.close()
@@ -179,6 +200,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       const dir = options.logDir?.() ?? null
       const runLog = dir ? new LogWriter(dir, config, Date.now(), { virtualTime: true }) : null
       log = runLog
+      loadInterfaceSet()
       let engine: VirtualEngine | null = null
       let nodes: LibraryNodes | null = null
       const failed = (error: string): ScenarioRunResult => ({
