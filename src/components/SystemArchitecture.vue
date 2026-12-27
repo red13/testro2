@@ -380,7 +380,7 @@ const getActiveLine = () => {
         <div class="node-label">
           <span class="node-name">{{ node.name }}</span>
           <span class="node-kind">
-            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="node.role === 'external' && node.device.stub?.length"> · スタブ {{ node.device.stub.length }} 件</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
+            {{ node.device.kind }} · {{ NODE_ROLE_LABEL[node.role] }}<template v-if="node.role === 'target' && node.device.library"> · {{ fileName(node.device.library.path) }}<template v-if="node.device.library.waitDebugger"> · デバッガを待つ</template></template><template v-if="node.role === 'external' && node.device.stub?.length"> · スタブ {{ node.device.stub.length }} 件</template><template v-if="node.role === 'target' && !node.device.library && node.device.stub?.length"> · モデル（ルール {{ node.device.stub.length }} 件）</template><template v-if="simulation.ports[node.id]"> · :{{ simulation.ports[node.id] }}</template>
           </span>
           <!-- デバイスホストのプロセス ID（#68。gdb -p でアタッチするため）。実行中だけ -->
           <span v-if="locked && simulation.hosts[node.id]" class="node-pid" :title="simulation.hosts[node.id].exe">

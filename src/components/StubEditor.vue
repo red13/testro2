@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 外部のノードのスタブ（#111）を、フォームで編集する。
+// コードを書かずに登録する動作のルール（外部のノードのスタブ #111・テスト対象のノードのモデル #122）を、フォームで編集する。
 // rows は親（NodeEditDialog）が持つ配列で、ここでは中身を直接書き換える（保存するかは親が決める）
 import { computed } from 'vue'
 import { formToRule, newStubRow, STUB_DATA_KINDS, STUB_RULE_LABEL, type StubRowForm } from '../shared/stub'
@@ -8,6 +8,8 @@ const props = defineProps<{
   rows: StubRowForm[]
   /** 選べるノード（このノードとつながっているノード） */
   peers: { id: string; name: string }[]
+  /** 見出し（外部のノードは「スタブ」、テスト対象のノードは「ルール」） */
+  label?: string
 }>()
 
 const peerIds = computed(() => new Set(props.peers.map(p => p.id)))
@@ -29,13 +31,14 @@ const placeholder = (kind: string, condition: boolean) =>
 <template>
   <div class="stub">
     <div class="stub-head">
-      <span>スタブ</span>
+      <span>{{ label ?? 'スタブ' }}</span>
       <button type="button" class="btn btn-small" :disabled="peers.length === 0" @click="add('reply')">+ {{ STUB_RULE_LABEL.reply }}</button>
+      <button type="button" class="btn btn-small" :disabled="peers.length === 0" @click="add('send')">+ {{ STUB_RULE_LABEL.send }}</button>
       <button type="button" class="btn btn-small" :disabled="peers.length === 0" @click="add('every')">+ {{ STUB_RULE_LABEL.every }}</button>
     </div>
     <p v-if="peers.length === 0" class="hint">つながっているノードがありません。先にコネクションをつないでください</p>
     <p v-else-if="rows.length === 0" class="hint">
-      受信への応答や周期送信を、コードを書かずに登録できます（内部キュー方式の構成で動きます）
+      受信への応答・受信したら送信・周期送信を、コードを書かずに登録できます（内部キュー方式の構成で動きます）
     </p>
 
     <div v-for="(row, i) in rows" :key="i" class="stub-row" :class="{ invalid: rowErrors[i].length > 0 }">
@@ -72,6 +75,43 @@ const placeholder = (kind: string, condition: boolean) =>
         </div>
       </template>
 
+      <template v-else-if="row.type === 'send'">
+        <div class="field">
+          <span>送信元</span>
+          <select v-model="row.from">
+            <option value="">すべて</option>
+            <option v-for="p in peers" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <span>受信の条件</span>
+          <select v-model="row.whenKind" class="kind">
+            <option v-for="k in STUB_DATA_KINDS" :key="k" :value="k">{{ k }}</option>
+          </select>
+          <input v-model="row.whenText" :placeholder="placeholder(row.whenKind, true)" />
+        </div>
+        <div class="field">
+          <span>宛先</span>
+          <select v-model="row.to">
+            <option v-for="p in peers" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <span>送るデータ</span>
+          <label class="forward">
+            <input v-model="row.forward" type="checkbox" />
+            受け取ったデータをそのまま
+          </label>
+        </div>
+        <div v-if="!row.forward" class="field">
+          <span></span>
+          <select v-model="row.sendKind" class="kind">
+            <option v-for="k in STUB_DATA_KINDS" :key="k" :value="k">{{ k }}</option>
+          </select>
+          <input v-model="row.sendText" :placeholder="placeholder(row.sendKind, false)" />
+        </div>
+      </template>
+
       <template v-else>
         <div class="field">
           <span>周期（ms）</span>
@@ -96,7 +136,9 @@ const placeholder = (kind: string, condition: boolean) =>
         <li v-for="e in rowErrors[i]" :key="e">{{ e }}</li>
       </ul>
     </div>
-    <p v-if="rows.length > 1" class="hint">受信したら応答は、上から順に調べ、条件に合った最初の1つだけが返します</p>
+    <p v-if="rows.length > 1" class="hint">
+      受信したら応答は、上から順に調べ、条件に合った最初の1つだけが返します。受信したら送信は、条件に合ったものがすべて送ります（上から順）
+    </p>
   </div>
 </template>
 
@@ -235,5 +277,19 @@ const placeholder = (kind: string, condition: boolean) =>
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+.field label.forward {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.field label.forward input {
+  flex: none;
+  width: auto;
+  padding: 0;
 }
 </style>

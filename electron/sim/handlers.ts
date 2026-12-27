@@ -124,7 +124,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
       if (nextMode === 'tcp' && stubNodes(config).length > 0) {
         log?.close()
         log = null
-        throw new Error('スタブを設定した構成は、内部キュー方式でだけ動かせます。コネクションを内部キューにしてください')
+        throw new Error('スタブ・モデル（ルール）を設定した構成は、内部キュー方式でだけ動かせます。コネクションを内部キューにしてください')
       }
 
       if (nextMode === 'virtual') {
@@ -140,7 +140,7 @@ export const createSimHandlers = (notify: (event: SimEvent) => void, options: Si
           throw err
         }
         mode = 'virtual'
-        // 外部のノードのスタブ（#111）も、ライブラリと同じくエンジンの振る舞いとして動かす
+        // 外部のノードのスタブ（#111）・テスト対象のノードのモデル（#122）も、ライブラリと同じくエンジンの振る舞いとして動かす
         await runner.start(config, { ...stubBehaviors(config), ...libraries.behaviors })
         return { mode, ports: {}, logFile: log?.filePath ?? null }
       }

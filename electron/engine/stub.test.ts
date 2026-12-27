@@ -61,12 +61,56 @@ describe('スタブ：周期送信', () => {
   })
 })
 
+describe('受信したら送信（#122）', () => {
+  it('条件に合ったルールはすべて、受けた時刻のうちに宛先へ送る。送るデータを省略すると転送', async () => {
+    const s = system(ids => [
+      { type: 'send', when: { text: 'door=unlock' }, to: ids.zone, send: { text: 'unlock' } },
+      { type: 'send', from: ids.zone, to: ids.zone },
+      { type: 'send', from: ids.other, to: ids.zone, send: { text: 'never' } },
+    ])
+    s.engine.inject(s.zone, s.door, utf8('door=unlock'))
+    s.engine.inject(s.zone, s.door, utf8('lamp=on'))
+    await s.engine.runUntil(0)
+    expect(s.sentByDoor()).toEqual([
+      '0 Zone unlock', '0 Zone door=unlock', // 1つ目の受信：2つのルールが合う（上から順に）
+      '0 Zone lamp=on', // 2つ目の受信：転送だけ
+    ])
+  })
+
+  it('応答と送信が混ざっていても、ルールの並び順に送る。応答は最初の1つだけ', async () => {
+    const s = system(ids => [
+      { type: 'send', to: ids.zone, send: { text: 'a' } },
+      { type: 'reply', reply: { text: 'r1' } },
+      { type: 'reply', reply: { text: 'r2' } },
+      { type: 'send', to: ids.zone, send: { text: 'b' } },
+    ])
+    s.engine.inject(s.zone, s.door, utf8('x'))
+    await s.engine.runUntil(0)
+    expect(s.sentByDoor()).toEqual(['0 Zone a', '0 Zone r1', '0 Zone b'])
+  })
+})
+
 describe('stubBehaviors', () => {
-  it('スタブのない外部のノードと、テスト対象のノードには振る舞いを付けない', () => {
+  it('ルールのないノードと、ライブラリを紐付けたテスト対象のノードには振る舞いを付けない', () => {
     const s = system(() => [])
     const config: SimConfig = { nodes: [createDeviceNode({ name: 'T', x: 0, y: 0, role: 'target' })], connections: [] }
     config.nodes[0].device.stub = [{ type: 'reply', reply: { text: 'x' } }]
+    config.nodes[0].device.library = { path: 'lib/a.a' }
     expect(Object.keys(stubBehaviors(config))).toEqual([])
     expect(s.sentByDoor()).toEqual([])
+  })
+
+  it('テスト対象のノードにルールを設定すると、モデルとして動く（#122）', async () => {
+    const model = createDeviceNode({ name: 'Gw', x: 0, y: 0, role: 'target' })
+    const ctrl = createDeviceNode({ name: 'Ctrl', x: 0, y: 0, role: 'external' })
+    model.device.stub = [{ type: 'reply', when: { text: 'PING' }, reply: { text: 'PONG' } }]
+    const config: SimConfig = JSON.parse(JSON.stringify({ nodes: [model, ctrl], connections: [createConnection(model.id, ctrl.id)] }))
+    expect(Object.keys(stubBehaviors(config))).toEqual([model.id])
+    const engine = new VirtualEngine(config, stubBehaviors(config))
+    const got: string[] = []
+    engine.on('event', e => { if (e.type === 'sent' && e.from === model.id) got.push(text(e.bytes)) })
+    engine.inject(ctrl.id, model.id, utf8('PING'))
+    await engine.runUntil(0)
+    expect(got).toEqual(['PONG'])
   })
 })

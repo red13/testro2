@@ -91,9 +91,11 @@ export const validateArchitecture = (data: unknown): ValidationResult => {
         errors.push(`${at}.device.library.waitDebugger は true か false です`)
       }
     }
-    // スタブ（#111）は外部のノードだけ。中身は、すべてのノードを読んでから調べる（送信元・宛先のノードID を確かめるため）
-    if (device?.stub !== undefined && ((n.role as NodeRole | undefined) ?? DEFAULT_NODE_ROLE) !== 'external') {
-      errors.push(`${at}.device.stub は外部のノードにだけ設定できます`)
+    // ルール（外部のノードのスタブ #111・テスト対象のノードのモデル #122）。
+    // 中身は、すべてのノードを読んでから調べる（送信元・宛先のノードID を確かめるため）。
+    // テスト対象のノードは、ライブラリとルールのどちらか一方で動かす
+    if (device?.stub !== undefined && device.library !== undefined) {
+      errors.push(`${at}: ライブラリ（device.library）とルール（device.stub）は同時に設定できません`)
     }
     if (errors.length > before || !device) return
 
