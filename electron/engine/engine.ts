@@ -13,7 +13,7 @@ export type NodeContext = {
   readonly now: VirtualTime
   readonly nodeId: string
   /**
-   * 接続先のノードへデータを送る。同じ時刻のうちに、送った順に届く。
+   * 接続先のノードへデータを送る。同じ時刻のうちに、送った順に届く（コネクションに遅延（#125）があれば、その分だけ後に届く）。
    * 送れるのは、どちら向きでもコネクションがあるノードだけ（受信への応答を返せるように）
    */
   send(to: string, bytes: Uint8Array): void
@@ -260,7 +260,8 @@ export class VirtualEngine extends EventEmitter<EngineEvents> {
     // 送信後に呼び出し元がバッファを書き換えても影響しないよう、コピーして運ぶ
     const copy = new Uint8Array(bytes)
     this.emitEvent({ type: 'sent', connectionId: connection.id, from, to, bytes: copy })
-    this.schedule(this.current, () => {
+    // コネクションの遅延（#125）の分だけ後に届ける。同じコネクションで続けて送ったものは、送った順に届く
+    this.schedule(this.current + (connection.delayMs ?? 0), () => {
       this.emitEvent({ type: 'received', connectionId: connection.id, from, to, bytes: copy })
       const behavior = this.behaviors[to]
       if (behavior?.receive) {

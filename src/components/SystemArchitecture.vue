@@ -22,6 +22,7 @@ import {
 import { simulation, startSimulation, stopSimulation } from '../state/simulation'
 import { scenarioRun } from '../state/scenarioRun'
 import NodeEditDialog from './NodeEditDialog.vue'
+import ConnectionDelayDialog from './ConnectionDelayDialog.vue'
 import { iconError, iconUrl } from '../state/icons'
 import SendDataPanel from './SendDataPanel.vue'
 import CommLogPanel from './CommLogPanel.vue'
@@ -38,6 +39,9 @@ const contextTransport = computed(() =>
   contextMenu.value.type === 'connection'
     ? connections.value.find(c => c.id === contextMenu.value.targetId)?.transport ?? null
     : null)
+// 右クリックしたコネクションの遅延（#125）
+const contextDelay = computed(() =>
+  (contextMenu.value.type === 'connection' ? connections.value.find(c => c.id === contextMenu.value.targetId)?.delayMs ?? 0 : 0))
 
 const toggleSimulation = () => {
   if (simulation.status === 'stopped') {
@@ -101,6 +105,19 @@ const openConnectionContextMenu = (id: string, event: MouseEvent) => {
 
 const editingNodeId = ref<string | null>(null)
 const editingNode = computed(() => nodes.value.find(n => n.id === editingNodeId.value) ?? null)
+/** 遅延（#125）を設定しているコネクション */
+const delayConnectionId = ref<string | null>(null)
+const delayConnection = computed(() => connections.value.find(c => c.id === delayConnectionId.value) ?? null)
+const connectionTitle = (c: { from: string; to: string }) =>
+  `${nodes.value.find(n => n.id === c.from)?.name ?? '?'} — ${nodes.value.find(n => n.id === c.to)?.name ?? '?'}`
+const saveDelay = (delayMs: number) => {
+  const target = delayConnection.value
+  delayConnectionId.value = null
+  if (!target || (target.delayMs ?? 0) === delayMs) return
+  if (delayMs > 0) target.delayMs = delayMs
+  else delete target.delayMs
+  void commitArchitecture()
+}
 
 const saveNodeEdit = (edit: NodeEdit) => {
   const target = editingNode.value
@@ -151,6 +168,8 @@ const handleMenuAction = (action: string) => {
       target.transport = transport
       void commitArchitecture()
     }
+  } else if (action === 'delay' && contextMenu.value.type === 'connection') {
+    delayConnectionId.value = contextMenu.value.targetId
   } else if (action === 'delete') {
     if (contextMenu.value.type === 'node' && contextMenu.value.targetId !== null) {
       const id = contextMenu.value.targetId
@@ -296,7 +315,9 @@ const getComputedLines = () => {
         dash: conn.transport === 'tcp' ? '6 4' : undefined,
         // 送信した直後は線を強調表示する
         flashing: !!commLog.flashing[conn.id],
-        title: `[${TRANSPORT_LABEL[conn.transport]}] ` + (state
+        // 遅延（#125）があれば、線の中ほどに表示する
+        delay: conn.transport === 'queue' && (conn.delayMs ?? 0) > 0 ? conn.delayMs! : 0,
+        title: `[${TRANSPORT_LABEL[conn.transport]}${conn.delayMs ? `・遅延 ${conn.delayMs}ms` : ''}] ` + (state
           ? `${n1.name} → ${n2.name}: ${state}${simulation.linkErrors[conn.id] ? `（${simulation.linkErrors[conn.id]}）` : ''}`
           : `${n1.name} → ${n2.name}`),
       })
@@ -360,6 +381,10 @@ const getActiveLine = () => {
               @contextmenu.prevent.stop="openConnectionContextMenu(line.id, $event)">
           <title>{{ line.title }}</title>
         </line>
+        <template v-for="line in getComputedLines()" :key="line.id + '-delay'">
+          <text v-if="line.delay > 0" :x="(line.x1 + line.x2) / 2" :y="(line.y1 + line.y2) / 2 - 6"
+                class="delay-label" text-anchor="middle">{{ line.delay }}ms</text>
+        </template>
         
         <line v-if="getActiveLine()"
               :x1="getActiveLine()?.x1" :y1="getActiveLine()?.y1" 
@@ -426,6 +451,8 @@ const getActiveLine = () => {
           <span class="menu-check">{{ contextTransport === 'tcp' ? '✓' : '' }}</span>TCP（外部接続用）
         </div>
         <div class="menu-divider"></div>
+        <div class="menu-item" @click="handleMenuAction('delay')">遅延を設定…（今 {{ contextDelay }}ms）</div>
+        <div class="menu-divider"></div>
         <div class="menu-item text-danger" @click="handleMenuAction('delete')">Delete Connection</div>
       </template>
     </div>
@@ -437,6 +464,14 @@ const getActiveLine = () => {
                     :peers="peersOf(editingNode.id)"
                     @save="saveNodeEdit"
                     @cancel="editingNodeId = null" />
+
+    <ConnectionDelayDialog v-if="delayConnection"
+                           :key="delayConnection.id"
+                           :title="connectionTitle(delayConnection)"
+                           :delay-ms="delayConnection.delayMs ?? 0"
+                           :tcp="delayConnection.transport === 'tcp'"
+                           @save="saveDelay"
+                           @cancel="delayConnectionId = null" />
   </div>
 </template>
 
@@ -632,6 +667,17 @@ line.link-line.flashing {
   stroke: #60a5fa;
   stroke-width: 6;
   filter: drop-shadow(0 0 8px #60a5fa);
+}
+
+/* コネクションの遅延（#125） */
+.delay-label {
+  fill: var(--text-muted);
+  font-size: 11px;
+  font-family: ui-monospace, monospace;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: rgba(9, 9, 11, 0.9);
+  stroke-width: 3px;
 }
 
 line.link-line:hover {
