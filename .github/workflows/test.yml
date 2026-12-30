@@ -17,15 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     # 無限ループなどで止まらなくなった場合に備えて、長くても 15 分で打ち切る
     timeout-minutes: 15
-    env:
-      # テストに Electron 本体は不要なので、ダウンロードを省いて速くする
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
@@ -41,10 +38,8 @@ jobs:
   host-windows:
     runs-on: windows-latest
     timeout-minutes: 20
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: msys2/setup-msys2@v2
         id: msys2
@@ -52,9 +47,9 @@ jobs:
           msystem: UCRT64
           install: mingw-w64-ucrt-x86_64-gcc
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
