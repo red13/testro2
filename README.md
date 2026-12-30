@@ -47,16 +47,17 @@
 
 - Windows（当面のサポート対象）
 - ライブラリを紐付ける場合は [MSYS2](https://www.msys2.org/) の UCRT64 環境の gcc（`pacman -S mingw-w64-ucrt-x86_64-gcc`）
-- 開発する場合は Node.js 18 以上
+- 開発する場合は Node.js 24 以上（使うバージョンは `.nvmrc` に書いてあります。nvm を使っている場合は `nvm use` で切り替えられます）
 
 ## はじめかた
 
 ```bash
+nvm use        # nvm を使っている場合
 npm install
 npm run dev
 ```
 
-`npm run dev` で開発用にアプリが起動します。
+`npm run dev` で開発用にアプリが起動します。Electron 本体は、初めて起動するときに自動でダウンロードされます。
 
 ### ビルド
 

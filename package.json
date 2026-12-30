@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.7.0",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc && vite build && electron-builder",
@@ -14,8 +17,8 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.4",
-    "electron": "^30.0.1",
-    "electron-builder": "^24.13.3",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
     "js-yaml": "^4.1.1",
     "sharp": "^0.34.5",
     "typescript": "^5.2.2",
